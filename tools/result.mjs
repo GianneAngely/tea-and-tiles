@@ -8,7 +8,7 @@ const browser = await puppeteer.launch({
   executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   headless: 'new', args: ['--mute-audio', '--hide-scrollbars'],
 });
-for (const [w, h] of [[1280, 720], [844, 390], [390, 844]]) {
+for (const [w, h] of (process.env.SIZES ? JSON.parse(process.env.SIZES) : [[1280, 720], [844, 390], [390, 844]])) {
   const page = await browser.newPage();
   const mobile = w < h;
   await page.setViewport({ width: w, height: h, deviceScaleFactor: 2, isMobile: mobile, hasTouch: mobile });

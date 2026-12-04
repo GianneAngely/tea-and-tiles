@@ -576,7 +576,7 @@ function showHandResult(r: HandResult, last: boolean, my: number): Promise<void>
     else {
       head = `<div class="res-av" style="background-image:url(${AVATARS[r.winner]})"></div>` +
         `<h2>${r.winner === 0 ? t('youWon') : t('handWon', { name: nm[r.winner] })}</h2>` +
-        `<p class="sub">${r.selfDrawn ? t('selfDrawn') : t('fromDiscard', { name: nm[r.from!] })}</p>` + handTilesRow(r);
+        `<p class="sub">${r.selfDrawn ? t('selfDrawn') : (r.from === 0 ? t('fromYourDiscard') : t('fromDiscard', { name: nm[r.from!] }))}</p>` + handTilesRow(r);
     }
     let fans = '';
     if (r.score) {
