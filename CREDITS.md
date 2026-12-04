@@ -1,0 +1,22 @@
+# Credits
+
+Tea & Tiles by Gianne Angely.
+
+## Sound (all CC0 / public domain)
+
+- Tile clacks, deal, shuffle, draw: **Casino Audio** by Kenney (kenney.nl), CC0.
+- Menu clicks, select, back, confirm: **Interface Sounds** by Kenney (kenney.nl), CC0.
+- Win, fanfare, award and draw-game jingles: **Jingles** by Kenney (kenney.nl), CC0.
+  (Kenney packs downloaded through OpenGameArt.org.)
+- Table music: **"Hot Spring Town"** by kistol, CC0, via OpenGameArt.org.
+- Title music: **"Cozy Puzzle Title"** by mintodog, CC0, via OpenGameArt.org.
+
+## Fonts (SIL Open Font License 1.1)
+
+- Tile glyph outlines (萬 東 南 西 北 中 發 and flower characters) traced from **Noto Serif TC** by Google / Adobe.
+- UI type: **Fraunces** (Undercase Type) and **Nunito** (Vernon Adams), via Fontsource.
+
+## Art
+
+- Title, table scenes, character avatars and the tutorial host were made for this game with Google Flow.
+- Mahjong tiles are drawn procedurally in SVG by the game itself.

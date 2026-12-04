@@ -26,3 +26,4 @@ dist-ssr
 tools/fontsrc/
 report/tmp/
 *.zip
+tools/sfxsrc/

@@ -15,7 +15,7 @@ import { playMusic, setVolumes, sfx, unlockAudio } from './ui/audio';
 import { $, $$, esc, h, mini, wait } from './ui/dom';
 import { getLang, setLang, t, type Key } from './ui/i18n';
 import { AWARD_TILE, AWARDS, load, reset, save, todayKey, type AwardId, type Data, type SavedGame } from './ui/store';
-import { Table, type UIState } from './ui/table';
+import { STRIP_H, Table, type UIState } from './ui/table';
 import { applyTheme, BACK_SWATCHES, FACE_SWATCHES, FELT_SWATCHES, PRESETS, SCENES, type Theme } from './ui/theme';
 
 // ---------------------------------------------------------------- state
@@ -71,16 +71,25 @@ function layout() {
   if (game) table.render(game, ui);
 }
 
-window.addEventListener('resize', () => layout());
+window.addEventListener('resize', () => { layout(); positionHud(); });
 document.addEventListener('pointerdown', () => unlockAudio(), { once: true });
 document.addEventListener('keydown', () => unlockAudio(), { once: true });
 
 // ---------------------------------------------------------------- helpers
+// toasts show one at a time so they never pile up over a panel
+const toastQueue: string[] = [];
 function toast(html: string, cls = '') {
-  const el = h(`<div class="toast ${cls}">${html}</div>`);
+  toastQueue.push(`<div class="toast ${cls}">${html}</div>`);
+  if (toastQueue.length === 1) nextToast();
+}
+function nextToast() {
+  if (!toastQueue.length) return;
+  // short screens: a result panel fills the view, so hold toasts until it closes
+  if (innerHeight < 520 && document.querySelector('#modal.open .panel.result, #modal.open .panel.gameover')) { setTimeout(nextToast, 400); return; }
+  const el = h(toastQueue[0]);
   $('#toasts').appendChild(el);
-  setTimeout(() => el.classList.add('out'), 3200);
-  setTimeout(() => el.remove(), 3800);
+  setTimeout(() => el.classList.add('out'), 2400);
+  setTimeout(() => { el.remove(); toastQueue.shift(); nextToast(); }, 2900);
 }
 
 function bubble(seat: number, text: string, cls = '') {
@@ -136,9 +145,9 @@ function renderHud() {
       <button class="ib hb-full" aria-label="${t('fullscreen')}"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
     </div>
     <div class="helper-strip">
-      <button class="chip hb-hint">${t('hintBtn')}</button>
+      <button class="chip hb-hint" aria-label="${t('hintBtn')}"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3z"/></svg><span>${t('hintBtn')}</span></button>
       <div class="helper-text"></div>
-      <button class="chip hb-helper ${data.settings.helper ? 'on' : ''}">${t('helper')}</button>
+      <button class="chip hb-helper ${data.settings.helper ? 'on' : ''}" aria-label="${t('helper')}"><svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span>${t('helper')}</span></button>
     </div>
     ${daily ? `<div class="daily-pill">${t('daily')} · ${goalText(daily.goal)}</div>` : ''}
     <div class="actionbar"></div>`;
@@ -160,17 +169,11 @@ function positionHud() {
   if (!game) return;
   const L = table.L;
   const strip = $('.helper-strip', hud);
-  if (strip) {
-    const y = L.land ? L.handY - L.HW * 1.375 / 2 - L.pad * 0.6 : L.meldRowY - L.MW * 1.375 / 2 - L.pad * 0.6;
-    strip.style.top = `${y}px`;
-  }
+  if (strip) strip.style.top = `${L.stripY}px`;
   const bar = $('.actionbar', hud);
-  if (bar) {
-    const y = (L.land ? L.handY - L.HW * 1.375 / 2 : L.meldRowY - L.MW * 1.375 / 2) - L.pad * 0.6 - 44;
-    bar.style.top = `${y}px`;
-  }
+  if (bar) bar.style.top = `${L.land ? L.stripY - STRIP_H - 4 : L.center.b - 66}px`; // portrait: clear the corner badges
   const pill = $('.daily-pill', hud);
-  if (pill) pill.style.top = `${L.pad + L.OW * 1.375 + 6}px`;
+  if (pill) pill.style.top = `${L.center.t + (L.land ? 4 : 64)}px`;
 }
 
 function toggleFullscreen() {
@@ -226,7 +229,6 @@ function showHint() {
   ui.hintId = tl.id;
   ui.selected = tl.id;
   draw();
-  bubble(0, t('hintSay'), 'small');
 }
 
 function draw() {
@@ -583,10 +585,10 @@ function showHandResult(r: HandResult, last: boolean, my: number): Promise<void>
     }
     const scores = `<div class="scoretbl">` + [0, 1, 2, 3].map((s) => {
       const d = r.deltas[s];
-      return `<div class="sr${s === r.winner ? ' w' : ''}"><span class="av" style="background-image:url(${AVATARS[s]})"></span><span class="n">${nm[s]}</span><span class="d ${d > 0 ? 'pos' : d < 0 ? 'neg' : ''}">${d > 0 ? '+' : ''}${d || '·'}</span><span class="s">${g.players[s].score}</span></div>`;
+      return `<div class="sr${s === r.winner ? ' w' : ''}"><span class="av" style="background-image:url(${AVATARS[s]})"></span><span class="n">${nm[s]}</span><span class="d ${d > 0 ? 'pos' : d < 0 ? 'neg' : ''}">${d > 0 ? '+' : ''}${d || '·'}</span><span class="s">${g.players[s].score.toLocaleString()}</span></div>`;
     }).join('') + `</div>`;
     const btn = last ? t('seeResults') : t('nextHand');
-    openModal(`<div class="panel result">${head}${fans}${scores}<div class="btnrow"><button class="btn primary go">${btn}</button></div></div>`, false);
+    openModal(`<div class="panel result"><div class="res-l">${head}${fans}</div><div class="res-r">${scores}<div class="btnrow"><button class="btn primary go">${btn}</button></div></div></div>`, false);
     if (r.winner === 0) confetti();
     $('.go', modal).onclick = () => {
       if (my !== session) return;
@@ -602,7 +604,7 @@ function showGameOver(order: number[]) {
   const nm = names();
   sfx(order[0] === 0 ? 'fanfare' : 'drawgame');
   if (order[0] === 0) confetti();
-  const places = order.map((s, i) => `<div class="pl p${i + 1}${s === 0 ? ' me' : ''}"><span class="rk">${t(`place${i + 1}` as Key)}</span><span class="av" style="background-image:url(${AVATARS[s]})"></span><span class="n">${nm[s]}</span><span class="s">${g.players[s].score}</span></div>`).join('');
+  const places = order.map((s, i) => `<div class="pl p${i + 1}${s === 0 ? ' me' : ''}"><span class="rk">${t(`place${i + 1}` as Key)}</span><span class="av" style="background-image:url(${AVATARS[s]})"></span><span class="n">${nm[s]}</span><span class="s">${g.players[s].score.toLocaleString()}</span></div>`).join('');
   const dl = daily ? `<p class="sub">${daily.done ? t('dailyDone') : goalText(daily.goal)}</p>` : '';
   openModal(`<div class="panel gameover"><h2>${t('gameOver')}</h2>${dl}<div class="podium">${places}</div><div class="btnrow"><button class="btn ghost totitle">${t('quit')}</button><button class="btn primary again">${t('playAgain')}</button></div></div>`, false);
   $('.again', modal).onclick = () => { sfx('click'); newGame(); };
@@ -873,7 +875,7 @@ function openCustomizer(back?: () => void) {
   const presetCard = (p: (typeof PRESETS)[number]) => {
     const u = unlocked(p);
     return `<button class="preset${data.themeId === p.id ? ' on' : ''}${u ? '' : ' locked'}" data-p="${p.id}" style="--pf:${p.theme.felt};--pb:${p.theme.back};--pc:${p.theme.face}">
-      <span class="pv"><i class="f"></i><i class="b"></i></span><span class="pn">${t(`t_${p.id}` as Key)}</span>${u ? '' : `<span class="lk">${t('unlockBy', { a: t(`a_${p.unlock}` as Key) })}</span>`}</button>`;
+      <span class="pv"><i class="f"></i><i class="b"></i></span><span class="pn">${t(`t_${p.id}` as Key)}</span>${u ? '' : `<span class="lk"><svg viewBox="0 0 24 24" width="18" height="18"><rect x="5" y="11" width="14" height="10" rx="2.5" fill="currentColor"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2.4"/></svg></span>`}</button>`;
   };
   const render = () => {
     openModal(`<div class="panel custom"><button class="x" data-close aria-label="${t('close')}">×</button><h2>${t('customize')}</h2>
@@ -890,7 +892,7 @@ function openCustomizer(back?: () => void) {
       </div></div>`, true, back);
     $$('.preset', modal).forEach((b) => (b.onclick = () => {
       const p = PRESETS.find((x) => x.id === b.dataset.p)!;
-      if (!unlocked(p)) { sfx('back'); return; }
+      if (!unlocked(p)) { sfx('back'); toast(`<div><small>${t('t_' + p.id as Key)}</small><b>${t('unlockBy', { a: t(`a_${p.unlock}` as Key) })}</b></div>`); return; }
       data.theme = { ...p.theme };
       data.themeId = p.id;
       commit();
@@ -939,7 +941,7 @@ toTitle();
   if (l === 'en' || l === 'id') { setLang(l); ui.names = names(); toTitle(); }
   const th = Q.get('theme');
   const p = PRESETS.find((x) => x.id === th);
-  if (p) { data.theme = { ...p.theme }; applyLook(); }
+  if (p) { data.theme = { ...p.theme }; data.themeId = p.id; applyLook(); }
   const sp = Q.get('speed');
   if (sp === 'fast' || sp === 'slow' || sp === 'normal') data.settings.speed = sp;
   const sc = Q.get('screen');

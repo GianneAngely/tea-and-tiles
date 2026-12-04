@@ -32,36 +32,52 @@ export interface Layout {
   HW: number; OW: number; DW: number; MW: number;
   cx: number; cy: number; box: number;
   center: { l: number; t: number; r: number; b: number };
-  handY: number; meldRowY: number;
+  handY: number; meldRowY: number; stripY: number;
   sideX: number; topY: number; sideMid: number;
+  sideCols: number; sideRows: number; vCols: number; vRows: number;
 }
+
+export const STRIP_H = 40;
 
 export function computeLayout(W: number, H: number): Layout {
   const land = W / H > 1.12;
   const pad = Math.max(8, Math.round(Math.min(W, H) * 0.018));
   const HW = land ? Math.min((W - 2 * pad) / 16.2, H * 0.098) : Math.min((W - 2 * pad) / 14.6, H * 0.068);
   const HH = HW * 1.375;
-  const labelSpace0 = HW * 0.34;
+  const labelSpace = HW * 0.34;
   // side columns live between the top row and the human hand
-  const sideAvail = H - pad - (HH + labelSpace0 + pad) - (pad + HW * 0.56 * 1.375) - pad * 2;
-  const OW = land ? Math.min(HW * 0.56, sideAvail / 15.6) : Math.min(HW * 0.8, W * 0.052);
+  const sideAvail = H - pad - (HH + labelSpace + pad) - (pad + HW * 0.56 * 1.375) - pad * 2;
+  const btn = land ? 0 : 2 * (pad + 40 + 6); // portrait: keep the top row clear of the corner buttons
+  const OW = land ? Math.min(HW * 0.56, sideAvail / 15.6) : Math.min(HW * 0.8, (W - btn) / 14.6);
   const OH = OW * 1.375;
   const MW = land ? HW * 0.8 : HW * 0.86;
-  const labelSpace = HW * 0.34;
   const handY = H - pad - labelSpace - HH / 2;
   const meldRowY = land ? handY : handY - HH / 2 - MW * 1.375 / 2 - pad * 0.8;
-  const bottomEdge = (land ? handY - HH / 2 : meldRowY - MW * 1.375 / 2) - pad * 1.2;
+  const stripY = (land ? handY - HH / 2 : meldRowY - MW * 1.375 / 2) - pad * 0.7; // bottom edge of the helper strip
+  const bottomEdge = stripY - STRIP_H - pad;
   const topY = pad + OH / 2;
   const sideX = pad + OH / 2;
   const center = { l: pad + OH + pad, t: pad + OH + pad, r: W - pad - OH - pad, b: bottomEdge };
   const cw = center.r - center.l, ch = center.b - center.t;
-  const DW = Math.min(cw, ch) / 15.8;
+  // pond shapes (cols along the box edge, rows away from it): pick whichever gives the biggest tiles
+  const badgeW = land ? 2 * (168 + 8) : 0; // landscape badges sit in the centre's corners
+  // short landscape (phones): ponds run wider and shallower
+  const shapes = !land ? [[8, 3, 6, 4], [10, 2, 6, 4]] : ch < 320 ? [[6, 4, 6, 4], [5, 5, 12, 2], [6, 4, 9, 3]] : [[6, 4, 6, 4]];
+  const badgeH = land ? 0 : 2 * 64; // portrait badges sit in the centre's corners
+  let best = { DW: 0, sideCols: 6, sideRows: 4, vCols: 6, vRows: 4 };
+  for (const [sideCols, sideRows, vCols, vRows] of shapes) {
+    const extX = Math.max(4.6 + 2 * (0.25 + sideRows * 1.31), 2 * (vCols - 2.3) + 0.5);
+    const extY = Math.max(4.6 + 2 * (0.25 + vRows * 1.31), 2 * (sideCols - 2.3) + 0.5);
+    const dw = Math.min(cw / (extX + 0.3), (cw - badgeW) / (extX - 0.5), ch / (extY + 0.3), (ch - badgeH) / (extY - 0.5));
+    if (dw > best.DW * 1.05) best = { DW: dw, sideCols, sideRows, vCols, vRows };
+  }
+  const { DW, sideCols, sideRows, vCols, vRows } = best;
   const box = DW * 4.6;
   return {
     W, H, land, pad, HW, OW, DW, MW, box,
     cx: (center.l + center.r) / 2, cy: (center.t + center.b) / 2,
-    center, handY, meldRowY, sideX, topY,
-    sideMid: land ? (topY + OH / 2 + (handY - HH / 2 - labelSpace * 0)) / 2 : (center.t + center.b) / 2,
+    center, handY, meldRowY, stripY, sideX, topY, sideCols, sideRows, vCols, vRows,
+    sideMid: land ? (topY + OH / 2 + (handY - HH / 2)) / 2 : (center.t + center.b) / 2,
   };
 }
 
@@ -132,8 +148,8 @@ export class Table {
     this.L = computeLayout(W, H);
     this.root.style.setProperty('--dw', `${this.L.DW}px`);
     this.root.style.setProperty('--hw', `${this.L.HW}px`);
-    this.root.classList.toggle('land', this.L.land);
-    this.root.classList.toggle('port', !this.L.land);
+    document.body.classList.toggle('land', this.L.land);
+    document.body.classList.toggle('port', !this.L.land);
   }
 
   private place(el: HTMLElement, p: Place) {
@@ -242,23 +258,30 @@ export class Table {
       }
       // ---------- flowers (small, beside the badge) ----------
       pl.flowers.forEach((f, i) => {
-        const fw = L.DW * 0.8;
+        // a small row right above the badge (portrait top badges: below, they touch the top edge)
+        const fw = Math.max(L.DW * 0.8, 20), fh = fw * 1.375;
         const [bx, by] = this.badgeAnchor(s);
-        put(f.id, { x: bx + i * fw * 1.02, y: by, rot: 0, w: fw, up: true, z: 40 }, ['flower']);
+        const bh = L.land ? 54 : 62;
+        const top = by - (s === 0 || s === 1 ? bh : 0); // badge top edge
+        const y = L.land || s === 0 || s === 1 ? top - 4 - fh / 2 : top + bh + 4 + fh / 2;
+        put(f.id, { x: bx + fw / 2 + 4 + i * fw * 1.04, y, rot: 0, w: fw, up: true, z: 40 }, ['flower']);
       });
       // ---------- discards ----------
-      const cols = 6;
+      const side = s === 1 || s === 3;
+      const cols = side ? L.sideCols : L.vCols;
+      const maxRow = (side ? L.sideRows : L.vRows) - 1;
       pl.discards.forEach((tile, i) => {
         const r = Math.floor(i / cols), c = i % cols;
-        const row = Math.min(r, 3);
-        const lx = L.box / 2 - 6 * L.DW + c * L.DW + L.DW / 2 + (r > 3 ? L.DW * 0.3 : 0);
-        const ly = L.box / 2 + L.DW * 0.25 + row * L.DW * 1.31 + L.DW * 0.69 - (r > 3 ? L.DW * 0.25 : 0);
+        const row = Math.min(r, maxRow);
+        const over = r > maxRow;
+        const lx = L.box / 2 - cols * L.DW + c * L.DW + L.DW / 2 + (over ? L.DW * 0.3 : 0);
+        const ly = L.box / 2 + L.DW * 0.25 + row * L.DW * 1.31 + L.DW * 0.69 - (over ? L.DW * 0.25 : 0);
         const [dx, dy] = rotVec(lx, ly, rot);
         const last = g.lastDiscard?.tile.id === tile.id;
         const cls = ['disc'];
         if (last) cls.push('last');
         if (ui.glow.has(tile.id)) cls.push('glow');
-        put(tile.id, { x: L.cx + dx, y: L.cy + dy, rot, w: L.DW, up: true, z: 10 + i + (r > 3 ? 30 : 0) }, cls);
+        put(tile.id, { x: L.cx + dx, y: L.cy + dy, rot, w: L.DW, up: true, z: 10 + i + (over ? 30 : 0) }, cls);
       });
     }
     // everything else (the wall) stays hidden in the middle
@@ -274,11 +297,13 @@ export class Table {
   badgeAnchor(s: number): [number, number] {
     const L = this.L;
     const c = L.center;
-    const bw = L.land ? 168 : 58;
-    if (s === 0) return [c.l + 8, c.b - 8];
-    if (s === 1) return [c.r - bw, c.b - 8];
-    if (s === 2) return [c.r - bw, c.t + 70];
-    return [c.l + 8, c.t + 70];
+    const bw = L.land ? 168 : 50;
+    const inset = L.land ? 8 : 2;
+    if (s === 0) return [c.l + inset, c.b];
+    if (s === 1) return [c.r - bw - inset, c.b];
+    const ty = L.land ? c.t + 70 : Math.max(c.t, L.pad + 54);
+    if (s === 2) return [c.r - bw - inset, ty];
+    return [c.l + inset, ty];
   }
 
   renderCenter(g: Game, ui: UIState) {
@@ -317,7 +342,7 @@ export class Table {
   /** Screen point of a seat (for call bubbles). */
   seatPoint(s: number): [number, number] {
     const L = this.L;
-    if (s === 0) return [L.W / 2, L.handY - L.HW * 1.6];
+    if (s === 0) return [L.W / 2, L.stripY - STRIP_H - 30]; // just above the helper strip
     if (s === 1) return [L.W - L.sideX - L.OW * 2.4, L.cy];
     if (s === 2) return [L.W / 2, L.topY + L.OW * 2.2];
     return [L.sideX + L.OW * 2.4, L.cy];
