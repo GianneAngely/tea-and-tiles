@@ -59,13 +59,13 @@ if (a === 'cover') {
       <div class="sub" style="font-size:19px;margin-top:8px">A cozy four-player mahjong</div>
     </div></div>`;
 } else if (a === 'banner') {
-  // 960x300 page banner
+  // 960x300 page banner. itch shows it at 960px and phones crop it to the LEFT ~370px, so the title lives in that safe zone.
   app.innerHTML = `<div style="position:relative;width:960px;height:300px;overflow:hidden">
-    <div class="art" style="background-size:960px auto;background-position:0 -150px"></div>
-    <div class="shade" style="background:linear-gradient(90deg,rgba(25,14,10,.72) 0%,rgba(25,14,10,.38) 38%,rgba(0,0,0,0) 62%)"></div>
-    <div style="position:absolute;left:46px;top:0;bottom:0;display:flex;flex-direction:column;justify-content:center;align-items:flex-start">
-      <div class="logo" style="font-size:86px">Tea <i>&amp;</i> Tiles</div>
-      <div class="sub" style="font-size:21px;margin-top:10px">A cozy four-player mahjong. Pour a cup, deal the tiles.</div>
+    <div class="art" style="background-size:1000px auto;background-position:-40px -160px"></div>
+    <div class="shade" style="background:linear-gradient(90deg,rgba(25,14,10,.82) 0%,rgba(25,14,10,.6) 30%,rgba(25,14,10,.15) 48%,rgba(0,0,0,0) 60%)"></div>
+    <div id="safe" style="position:absolute;left:28px;width:330px;top:0;bottom:0;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center">
+      <div class="logo" style="font-size:66px">Tea <i>&amp;</i> Tiles</div>
+      <div class="sub" style="font-size:18px;margin-top:10px">A cozy four-player mahjong.<br>Pour a cup, deal the tiles.</div>
     </div></div>`;
 } else if (a === 'cards1') {
   app.innerHTML = `<div class="cards">
@@ -87,11 +87,35 @@ if (a === 'cover') {
       'Play anywhere', 'Desktop or phone, portrait or landscape. In English or Bahasa Indonesia.')}
   </div>`;
 } else if (a === 'embed') {
-  // 960x540 art behind itch's Run game button (no logo: the banner carries it)
+  // 960x540 art behind itch's Run game button: the teahouse table from above with a hand laid out (no logo: the banner carries it)
+  const row = (ks: number[], w: number) => `<div style="display:flex;gap:3px">${ks.map((k) => tile(k, w)).join('')}</div>`;
   app.innerHTML = `<div style="position:relative;width:960px;height:540px;overflow:hidden">
-    <div class="art" style="background-size:cover;background-position:center"></div>
-    <div class="shade" style="background:radial-gradient(ellipse at 50% 50%,rgba(20,12,8,.55) 0%,rgba(20,12,8,.2) 45%,rgba(0,0,0,0) 70%)"></div>
+    <div style="position:absolute;inset:0;background:url(/art/scene_teahouse.webp) center 46%/cover"></div>
+    <div style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) rotate(-4deg);display:flex;flex-direction:column;align-items:center;gap:16px">
+      ${row([27, 27, 27, 9, 10, 11], 40)}
+      ${row([31, 31, -1, -1, 22, 22], 40)}
+    </div>
+    <div class="shade" style="background:radial-gradient(ellipse at 50% 50%,rgba(20,12,8,.35) 0%,rgba(20,12,8,.1) 40%,rgba(0,0,0,0) 65%,rgba(20,12,8,.35) 100%)"></div>
     </div>`;
+} else if (a === 'howto') {
+  const bar = `<div style="display:flex;align-items:center;gap:8px;background:#fbf5e9;border-radius:16px;padding:8px;box-shadow:0 8px 18px rgba(0,0,0,.3)">${tile(12, 32)}<span class="btnp" style="background:var(--jade)">Pung</span><span class="btnp" style="background:#efe4d0;color:#6b5f6e">Pass</span></div>`;
+  app.innerHTML = `<style>.btnp{display:inline-flex;align-items:center;height:36px;padding:0 14px;border-radius:12px;color:#fff;font:800 16px/1 Fraunces;box-shadow:inset 0 -3px 0 rgba(0,0,0,.2)}</style><div class="cards">
+    ${card(`${tile(3, 40)}${tile(14, 40)}<span class="glow" style="display:inline-block;line-height:0;transform:translateY(-16px)">${tile(30, 40)}</span>${tile(20, 40)}${tile(21, 40)}`,
+      'Tap to discard', 'Tap or click a tile to throw it. Want to be sure? Turn on "tap twice" in Settings.')}
+    ${card(bar, 'Claim with a button', 'Chow, Pung, Kong and Mahjong pop up only when you can take the tile.')}
+    ${card(`<div style="display:flex;align-items:center;gap:8px;background:rgba(20,30,26,.7);border-radius:99px;padding:8px 14px;color:#a8f0c4;font:800 15px/1 Nunito">Ready! Waiting for: ${tile(13, 26)}${tile(16, 26)}</div>`,
+      'Hints when you want them', 'Hint suggests a discard. Win helper shows how close you are and what you need.')}
+  </div>`;
+} else if (a === 'rules') {
+  const chip = (t: string, on = false) => `<span style="padding:9px 14px;border-radius:99px;font:800 15px/1 Nunito;${on ? 'background:#fbf5e9;color:var(--jade)' : 'background:rgba(255,255,255,.14);color:#e9f3ee'}">${t}</span>`;
+  app.innerHTML = `<div class="cards">
+    ${card(`${tile(27, 40)}${tile(28, 40)}${tile(29, 40)}${tile(30, 40)}`,
+      'Hong Kong style', 'Four players, 136 tiles, flowers optional. Chow only from the player on your left.')}
+    ${card(`${tile(0, 30)}${tile(8, 30)}${tile(9, 30)}${tile(17, 30)}${tile(18, 30)}${tile(26, 30)}${tile(31, 30)}`,
+      'Many ways to win', 'Four sets and a pair, Seven Pairs or Thirteen Orphans. Every fan is shown after the hand.')}
+    ${card(`<div style="display:flex;flex-direction:column;align-items:center;gap:10px"><div style="display:flex;gap:6px">${chip('Easy')}${chip('Normal', true)}${chip('Hard')}</div><div style="display:flex;gap:6px">${chip('East round', true)}${chip('Min fan 1')}</div></div>`,
+      'Your table rules', 'East round or East + South, AI on Easy, Normal or Hard, and a minimum fan of 0, 1 or 3.')}
+  </div>`;
 } else if (a === 'bg') {
   // 1920x1080 page background: the teahouse scene, softened and darkened so text panels sit on top
   app.innerHTML = `<div style="position:relative;width:1920px;height:1080px;overflow:hidden;background:#2a1d17">
