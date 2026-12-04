@@ -86,9 +86,16 @@ if (a === 'cover') {
     ${card(`<div style="display:flex;align-items:center;gap:16px"><div style="width:62px;height:116px;border-radius:12px;background:#1c1a22;box-shadow:0 0 0 4px #fff8ea;display:grid;place-items:center">${tile(29, 34)}</div><div style="width:136px;height:76px;border-radius:12px;background:#1c1a22;box-shadow:0 0 0 4px #fff8ea;display:grid;place-items:center">${tile(29, 34)}</div></div>`,
       'Play anywhere', 'Desktop or phone, portrait or landscape. In English or Bahasa Indonesia.')}
   </div>`;
+} else if (a === 'embed') {
+  // 960x540 art behind itch's Run game button (no logo: the banner carries it)
+  app.innerHTML = `<div style="position:relative;width:960px;height:540px;overflow:hidden">
+    <div class="art" style="background-size:cover;background-position:center"></div>
+    <div class="shade" style="background:radial-gradient(ellipse at 50% 50%,rgba(20,12,8,.55) 0%,rgba(20,12,8,.2) 45%,rgba(0,0,0,0) 70%)"></div>
+    </div>`;
 } else if (a === 'bg') {
   // 1920x1080 page background: the teahouse scene, softened and darkened so text panels sit on top
   app.innerHTML = `<div style="position:relative;width:1920px;height:1080px;overflow:hidden;background:#2a1d17">
     <div style="position:absolute;inset:-40px;background:url(/art/scene_teahouse.webp) center/cover;filter:blur(6px) saturate(.9) brightness(.55)"></div>
-    <div class="shade" style="background:radial-gradient(ellipse at 50% 30%,rgba(0,0,0,0) 30%,rgba(28,18,13,.75) 100%)"></div></div>`;
+    <div class="shade" style="background:radial-gradient(ellipse at 50% 30%,rgba(0,0,0,0) 30%,rgba(28,18,13,.75) 100%)"></div>
+    <div class="shade" style="background:linear-gradient(180deg,rgba(42,29,23,0) 45%,#2a1d17 100%)"></div></div>`;
 }
