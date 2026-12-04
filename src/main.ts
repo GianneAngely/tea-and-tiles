@@ -1,60 +1,952 @@
-import './style.css'
-import heroImg from './assets/hero.png'
-import typescriptLogo from './assets/typescript.svg'
-import viteLogo from './assets/vite.svg'
-import { setupCounter } from './counter.ts'
+import '@fontsource/fraunces/latin-600.css';
+import '@fontsource/fraunces/latin-800.css';
+import '@fontsource/nunito/latin-500.css';
+import '@fontsource/nunito/latin-700.css';
+import '@fontsource/nunito/latin-800.css';
+import './style.css';
 
-document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
-<section id="center">
-  <div class="hero">
-    <img src="${heroImg}" class="base" width="170" height="179">
-    <img src="${typescriptLogo}" class="framework" alt="TypeScript logo"/>
-    <img src="${viteLogo}" class="vite" alt="Vite logo" />
-  </div>
-  <div>
-    <h1>Get started</h1>
-    <p>Edit <code>src/main.ts</code> and save to test <code>HMR</code></p>
-  </div>
-  <button id="counter" type="button" class="counter"></button>
-</section>
+import { chooseDiscard, makeAI } from './engine/ai';
+import { Game, type ClaimChoice, type ClaimOptions, type HandResult, type SelfAction, type SelfOptions } from './engine/game';
+import { shanten, waits } from './engine/hand';
+import { playHand, type Agent, type GameEvent } from './engine/loop';
+import { hashString, toCounts, type Tile } from './engine/tiles';
+import { BACK_PATTERNS, spriteMarkup } from './render/tileArt';
+import { playMusic, setVolumes, sfx, unlockAudio } from './ui/audio';
+import { $, $$, esc, h, mini, wait } from './ui/dom';
+import { getLang, setLang, t, type Key } from './ui/i18n';
+import { AWARD_TILE, AWARDS, load, reset, save, todayKey, type AwardId, type Data, type SavedGame } from './ui/store';
+import { Table, type UIState } from './ui/table';
+import { applyTheme, BACK_SWATCHES, FACE_SWATCHES, FELT_SWATCHES, PRESETS, SCENES, type Theme } from './ui/theme';
 
-<div class="ticks"></div>
+// ---------------------------------------------------------------- state
+const Q = new URLSearchParams(location.search);
+let data: Data = load();
+setLang(data.settings.lang);
+const table = new Table($('#table'));
+const hud = $('#hud');
+const screen = $('#screen');
+const modal = $('#modal');
 
-<section id="next-steps">
-  <div id="docs">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#documentation-icon"></use></svg>
-    <h2>Documentation</h2>
-    <p>Your questions, answered</p>
-    <ul>
-      <li>
-        <a href="https://vite.dev/" target="_blank">
-          <img class="logo" src="${viteLogo}" alt="" />
-          Explore Vite
-        </a>
-      </li>
-      <li>
-        <a href="https://www.typescriptlang.org" target="_blank">
-          <img class="button-icon" src="${typescriptLogo}" alt="">
-          Learn more
-        </a>
-      </li>
-    </ul>
-  </div>
-  <div id="social">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#social-icon"></use></svg>
-    <h2>Connect with us</h2>
-    <p>Join the Vite community</p>
-    <ul>
-      <li><a href="https://github.com/vitejs/vite" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#github-icon"></use></svg>GitHub</a></li>
-      <li><a href="https://chat.vite.dev/" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#discord-icon"></use></svg>Discord</a></li>
-      <li><a href="https://x.com/vite_js" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#x-icon"></use></svg>X.com</a></li>
-      <li><a href="https://bsky.app/profile/vite.dev" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#bluesky-icon"></use></svg>Bluesky</a></li>
-    </ul>
-  </div>
-</section>
+const AVATARS = ['art/av_you.webp', 'art/av_ollie.webp', 'art/av_suzu.webp', 'art/av_pon.webp'];
+const names = () => [t('you'), t('ai1'), t('ai2'), t('ai3')];
 
-<div class="ticks"></div>
-<section id="spacer"></section>
-`
+const ui: UIState = {
+  selected: null, canDiscard: false, glow: new Set(), hintId: null, reveal: false, winner: null, winTileId: null,
+  labels: data.settings.labels, turn: null, names: names(), avatars: AVATARS, dealerSeat: 0,
+};
 
-setupCounter(document.querySelector<HTMLButtonElement>('#counter')!)
+let game: Game | null = null;
+let session = 0;
+let paused = false;
+let resumeWaiters: (() => void)[] = [];
+class Abort extends Error {}
+let daily: { key: string; goal: DailyGoal; hands: number; done: boolean } | null = null;
+let pendingHuman: { reject: (e: Error) => void } | null = null;
+
+type DailyGoal = 'win' | 'tsumo' | 'fan3' | 'dragon' | 'concealed';
+const DAILY_GOALS: DailyGoal[] = ['win', 'tsumo', 'fan3', 'dragon', 'concealed'];
+
+const speed = () => ({ slow: 1.4, normal: 1, fast: 0.6 })[data.settings.speed];
+const persist = () => save(data);
+
+// ---------------------------------------------------------------- boot
+function injectSprite() {
+  document.getElementById('tile-sprite')?.remove();
+  const el = h(spriteMarkup(data.theme.pattern));
+  el.id = 'tile-sprite';
+  document.body.prepend(el);
+}
+
+function applyLook() {
+  applyTheme(data.theme);
+  injectSprite();
+  const sc = $('#scene');
+  sc.dataset.scene = data.theme.scene;
+}
+
+function layout() {
+  const W = window.innerWidth, H = window.innerHeight;
+  table.resize(W, H);
+  document.documentElement.style.setProperty('--vh', `${H}px`);
+  if (game) table.render(game, ui);
+}
+
+window.addEventListener('resize', () => layout());
+document.addEventListener('pointerdown', () => unlockAudio(), { once: true });
+document.addEventListener('keydown', () => unlockAudio(), { once: true });
+
+// ---------------------------------------------------------------- helpers
+function toast(html: string, cls = '') {
+  const el = h(`<div class="toast ${cls}">${html}</div>`);
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.classList.add('out'), 3200);
+  setTimeout(() => el.remove(), 3800);
+}
+
+function bubble(seat: number, text: string, cls = '') {
+  const [x, y] = table.seatPoint(seat);
+  const el = h(`<div class="bubble ${cls}" style="left:${x}px;top:${y}px">${esc(text)}</div>`);
+  $('#table').appendChild(el);
+  setTimeout(() => el.classList.add('out'), 1100 * speed());
+  setTimeout(() => el.remove(), 1500 * speed());
+}
+
+function award(id: AwardId) {
+  if (data.awards.includes(id)) return;
+  data.awards.push(id);
+  persist();
+  sfx('award');
+  toast(`${mini(AWARD_TILE[id])}<div><small>${t('awardUnlocked')}</small><b>${t(`a_${id}` as Key)}</b></div>`, 'award');
+  const p = PRESETS.find((x) => x.unlock === id);
+  if (p) setTimeout(() => toast(`<div><small>${t('themeUnlocked')}</small><b>${t(`t_${p.id}` as Key)}</b></div>`, 'award'), 900);
+}
+
+function tileName(k: number): string {
+  const en = getLang() === 'en';
+  if (k < 27) {
+    const n = (k % 9) + 1;
+    const suit = en ? ['Char', 'Dot', 'Bam'][Math.floor(k / 9)] : ['Kar', 'Bul', 'Bam'][Math.floor(k / 9)];
+    return `${n} ${suit}`;
+  }
+  const hn = en ? ['East', 'South', 'West', 'North', 'Red', 'Green', 'White'] : ['Timur', 'Selatan', 'Barat', 'Utara', 'Merah', 'Hijau', 'Putih'];
+  if (k < 34) return hn[k - 27];
+  return (en ? 'Flower ' : 'Bunga ') + (k - 33);
+}
+function tileShort(k: number): string {
+  if (k < 27) return `${(k % 9) + 1}${(getLang() === 'en' ? ['C', 'D', 'B'] : ['K', 'B', 'Bb'])[Math.floor(k / 9)]}`;
+  if (k < 34) return (getLang() === 'en' ? ['E', 'S', 'W', 'N', 'Red', 'Grn', 'Wht'] : ['T', 'S', 'B', 'U', 'Mrh', 'Hjau', 'Pth'])[k - 27];
+  return 'F';
+}
+
+function updateLabels() {
+  const big = table.L.HW >= 44;
+  for (const tl of game?.players[0].hand ?? []) {
+    const el = table.tiles.get(tl.id);
+    const lbl = el?.querySelector('.lbl');
+    if (lbl) lbl.textContent = big ? tileName(tl.k) : tileShort(tl.k);
+  }
+}
+
+// ---------------------------------------------------------------- HUD
+function renderHud() {
+  if (!game) { hud.innerHTML = ''; return; }
+  hud.innerHTML = `
+    <button class="ib hb-menu" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    <div class="hb-right">
+      <button class="ib hb-full" aria-label="${t('fullscreen')}"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    </div>
+    <div class="helper-strip">
+      <button class="chip hb-hint">${t('hintBtn')}</button>
+      <div class="helper-text"></div>
+      <button class="chip hb-helper ${data.settings.helper ? 'on' : ''}">${t('helper')}</button>
+    </div>
+    ${daily ? `<div class="daily-pill">${t('daily')} · ${goalText(daily.goal)}</div>` : ''}
+    <div class="actionbar"></div>`;
+  $('.hb-menu', hud).onclick = () => { sfx('click'); openPause(); };
+  $('.hb-full', hud).onclick = () => toggleFullscreen();
+  $('.hb-hint', hud).onclick = () => showHint();
+  $('.hb-helper', hud).onclick = () => {
+    data.settings.helper = !data.settings.helper;
+    persist();
+    $('.hb-helper', hud).classList.toggle('on', data.settings.helper);
+    sfx('click');
+    updateHelper();
+  };
+  positionHud();
+  updateHelper();
+}
+
+function positionHud() {
+  if (!game) return;
+  const L = table.L;
+  const strip = $('.helper-strip', hud);
+  if (strip) {
+    const y = L.land ? L.handY - L.HW * 1.375 / 2 - L.pad * 0.6 : L.meldRowY - L.MW * 1.375 / 2 - L.pad * 0.6;
+    strip.style.top = `${y}px`;
+  }
+  const bar = $('.actionbar', hud);
+  if (bar) {
+    const y = (L.land ? L.handY - L.HW * 1.375 / 2 : L.meldRowY - L.MW * 1.375 / 2) - L.pad * 0.6 - 44;
+    bar.style.top = `${y}px`;
+  }
+  const pill = $('.daily-pill', hud);
+  if (pill) pill.style.top = `${L.pad + L.OW * 1.375 + 6}px`;
+}
+
+function toggleFullscreen() {
+  sfx('click');
+  const d = document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => void };
+  const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+  if (document.fullscreenElement || d.webkitFullscreenElement) (document.exitFullscreen?.() ?? d.webkitExitFullscreen?.());
+  else (el.requestFullscreen?.() ?? el.webkitRequestFullscreen?.());
+}
+
+function helperFor13(kinds: number[], melds: number): string {
+  const c = toCounts(kinds);
+  const s = shanten(c, melds);
+  if (s === 0) {
+    const ws = waits(c, melds);
+    const vis = game!.visibleCounts(0);
+    return `<span class="ok">${t('waitingFor')}</span>` + ws.map((k) => `<span class="wt">${mini(k)}<i>${Math.max(0, 4 - vis[k])}</i></span>`).join('');
+  }
+  return `<span>${t('tilesToReady', { n: s })}</span>`;
+}
+
+function updateHelper() {
+  const el = $('.helper-text', hud);
+  if (!el || !game) return;
+  $('.hb-hint', hud)?.classList.toggle('dim', !ui.canDiscard);
+  const pl = game.players[0];
+  if (!data.settings.helper) {
+    el.innerHTML = ui.canDiscard ? `<span>${data.settings.tapTwice ? t('discardHintConfirm') : t('discardHint')}</span>` : '';
+    return;
+  }
+  const kinds = pl.hand.map((x) => x.k);
+  if (pl.hand.length % 3 === 2) {
+    const id = ui.selected;
+    if (id !== null) {
+      const tl = pl.hand.find((x) => x.id === id);
+      if (tl) {
+        const rest = kinds.slice();
+        rest.splice(rest.indexOf(tl.k), 1);
+        el.innerHTML = helperFor13(rest, pl.melds.length);
+        return;
+      }
+    }
+    el.innerHTML = ui.canDiscard ? `<span>${t('discardHint')}</span>` : '';
+  } else {
+    el.innerHTML = helperFor13(kinds, pl.melds.length);
+  }
+}
+
+function showHint() {
+  if (!game || !ui.canDiscard) return;
+  sfx('select');
+  const tl = chooseDiscard(game, 0, 'hard');
+  ui.hintId = tl.id;
+  ui.selected = tl.id;
+  draw();
+  bubble(0, t('hintSay'), 'small');
+}
+
+function draw() {
+  if (!game) return;
+  table.render(game, ui);
+  updateLabels();
+  updateHelper();
+}
+
+// ---------------------------------------------------------------- flow control
+async function gate(my: number) {
+  while (paused) await new Promise<void>((r) => resumeWaiters.push(r));
+  if (my !== session) throw new Abort();
+}
+async function pause(ms: number, my: number) {
+  await wait(ms * speed());
+  await gate(my);
+}
+
+function setPaused(v: boolean) {
+  paused = v;
+  if (!v) { const w = resumeWaiters; resumeWaiters = []; w.forEach((f) => f()); }
+}
+
+function actionBar(html: string) {
+  const bar = $('.actionbar', hud);
+  if (!bar) return;
+  bar.innerHTML = html;
+  bar.classList.toggle('show', !!html);
+}
+
+function humanAgent(my: number): Agent {
+  return {
+    self(g: Game, _p: number, opts: SelfOptions): Promise<SelfAction> {
+      return new Promise<SelfAction>((resolve, reject) => {
+        pendingHuman = { reject };
+        ui.canDiscard = true;
+        ui.selected = null;
+        ui.hintId = null;
+        ui.glow.clear();
+        if (data.settings.autoHints && opts.tsumo) ui.glow.add(g.players[0].lastDraw!.id);
+        const done = (a: SelfAction) => {
+          ui.canDiscard = false;
+          ui.selected = null;
+          ui.hintId = null;
+          ui.glow.clear();
+          table.onTileClick = () => {};
+          actionBar('');
+          pendingHuman = null;
+          resolve(a);
+        };
+        let btns = '';
+        if (opts.tsumo) btns += `<button class="act win" data-a="tsumo">${t('tsumo')}</button>`;
+        for (const k of opts.concealedKongs) btns += `<button class="act" data-a="ck" data-k="${k}">${t('kong')} ${mini(k)}</button>`;
+        for (const k of opts.addedKongs) btns += `<button class="act" data-a="ak" data-k="${k}">${t('kong')} ${mini(k)}</button>`;
+        actionBar(btns ? `<div class="acts">${btns}</div>` : '');
+        $$('.act', hud).forEach((b) => (b.onclick = () => {
+          sfx('confirm');
+          const a = b.dataset.a!;
+          if (a === 'tsumo') done({ type: 'tsumo' });
+          else done({ type: 'kong', k: Number(b.dataset.k), added: a === 'ak' });
+        }));
+        table.onTileClick = (id) => {
+          if (my !== session || paused) return;
+          if (data.settings.tapTwice && ui.selected !== id) {
+            ui.selected = id;
+            ui.hintId = null;
+            sfx('select');
+            draw();
+            return;
+          }
+          done({ type: 'discard', id });
+        };
+        table.onTileHover = (id) => {
+          if (!ui.canDiscard || data.settings.tapTwice) return;
+          if (ui.selected === id) return;
+          ui.selected = id;
+          draw();
+        };
+        draw();
+      });
+    },
+    claim(g: Game, _p: number, tile: Tile, _from: number, opts: ClaimOptions): Promise<ClaimChoice> {
+      return new Promise<ClaimChoice>((resolve, reject) => {
+        pendingHuman = { reject };
+        if (data.settings.autoHints) ui.glow = new Set([tile.id]);
+        draw();
+        const done = (c: ClaimChoice) => {
+          actionBar('');
+          ui.glow.clear();
+          pendingHuman = null;
+          resolve(c);
+        };
+        let btns = '';
+        if (opts.win) btns += `<button class="act win" data-a="win">${t('win')}</button>`;
+        if (opts.kong) btns += `<button class="act" data-a="kong">${t('kong')}</button>`;
+        if (opts.pung) btns += `<button class="act" data-a="pung">${t('pung')}</button>`;
+        if (opts.chows.length === 1) btns += `<button class="act" data-a="chow" data-c="${opts.chows[0]}">${t('chow')}</button>`;
+        else if (opts.chows.length > 1)
+          for (const c of opts.chows) btns += `<button class="act chowopt" data-a="chow" data-c="${c}">${[c, c + 1, c + 2].map((k) => mini(k, k === tile.k ? 'hl' : '')).join('')}</button>`;
+        btns += `<button class="act pass" data-a="pass">${t('pass')}</button>`;
+        actionBar(`<div class="claimtile">${mini(tile.k)}</div><div class="acts">${btns}</div>`);
+        $$('.act', hud).forEach((b) => (b.onclick = () => {
+          const a = b.dataset.a!;
+          sfx(a === 'pass' ? 'back' : 'confirm');
+          if (a === 'chow') done({ type: 'chow', chow: Number(b.dataset.c) });
+          else done({ type: a } as ClaimChoice);
+        }));
+        void g;
+      });
+    },
+  };
+}
+
+function aiAgent(diff: Parameters<typeof makeAI>[0], my: number): Agent {
+  const ai = makeAI(diff);
+  return {
+    async self(g, p, opts) {
+      await pause(520, my);
+      return ai.self(g, p, opts);
+    },
+    async claim(g, p, tile, from, opts) {
+      await gate(my);
+      return ai.claim(g, p, tile, from, opts);
+    },
+  };
+}
+
+function makeHook(my: number) {
+  return async (e: GameEvent) => {
+    await gate(my);
+    const g = game!;
+    ui.turn = g.turn;
+    switch (e.t) {
+      case 'deal': {
+        ui.reveal = false; ui.winner = null; ui.winTileId = null; ui.glow.clear(); ui.selected = null;
+        const all: { id: number; k: number }[] = [];
+        for (const pl of g.players) all.push(...pl.hand, ...pl.flowers);
+        all.push(...g.wall);
+        table.reset(all);
+        renderHud();
+        sfx('shuffle');
+        await wait(60);
+        // stagger the deal
+        const order: number[] = [];
+        for (let r = 0; r < 13; r++) for (let s = 0; s < 4; s++) { const tl = g.players[s].hand[r]; if (tl) order.push(tl.id); }
+        order.forEach((id, i) => { const el = table.tiles.get(id); if (el) el.style.transitionDelay = `${i * 9 * speed()}ms`; });
+        draw();
+        await pause(900, my);
+        order.forEach((id) => { const el = table.tiles.get(id); if (el) el.style.transitionDelay = ''; });
+        sfx('deal');
+        break;
+      }
+      case 'flower':
+        bubble(e.p, getLang() === 'en' ? 'Flower!' : 'Bunga!', 'small');
+        draw();
+        await pause(380, my);
+        break;
+      case 'draw':
+        if (e.p === 0) sfx('draw');
+        draw();
+        await pause(e.p === 0 ? 220 : 260, my);
+        break;
+      case 'discard':
+        sfx('clack');
+        draw();
+        await pause(e.p === 0 ? 260 : 340, my);
+        break;
+      case 'claim':
+      case 'kong': {
+        const word = e.t === 'kong' || e.type === 'kong' ? t('kong') : e.t === 'claim' && e.type === 'pung' ? t('pung') : t('chow');
+        bubble(e.p, word + '!');
+        sfx('claim');
+        draw();
+        if (e.p === 0 && (e.t === 'kong' || e.type === 'kong')) award('kong');
+        await pause(700, my);
+        break;
+      }
+      case 'win': {
+        const r = e.result;
+        ui.reveal = true;
+        ui.winner = r.winner;
+        ui.winTileId = r.winTile?.id ?? null;
+        ui.turn = null;
+        if (!r.selfDrawn && r.winTile) {
+          // the winning discard joins the winner's hand
+          const from = g.players[r.from!];
+          const i = from.discards.findIndex((x) => x.id === r.winTile!.id);
+          if (i >= 0) from.discards.splice(i, 1);
+          g.players[r.winner!].hand.push(r.winTile);
+          g.players[r.winner!].hand.sort((a, b) => a.k - b.k);
+          g.players[r.winner!].lastDraw = null;
+        }
+        bubble(r.winner!, r.selfDrawn ? t('tsumo') : t('win'), 'big');
+        sfx(r.winner === 0 ? 'win' : 'claim');
+        draw();
+        await pause(1500, my);
+        break;
+      }
+      case 'exhausted':
+        ui.reveal = true;
+        ui.turn = null;
+        sfx('drawgame');
+        draw();
+        await pause(1100, my);
+        break;
+    }
+  };
+}
+
+// ---------------------------------------------------------------- game sessions
+function goalText(gl: DailyGoal) {
+  return t(`g_${gl}` as Key);
+}
+
+function newGame(opts: { saved?: SavedGame; daily?: boolean } = {}) {
+  session++;
+  const my = session;
+  setPaused(false);
+  closeModal();
+  screen.innerHTML = '';
+  screen.className = '';
+  document.body.classList.add('ingame');
+  playMusic('game');
+  const s = data.settings;
+  if (opts.daily) {
+    const key = todayKey();
+    const seed = hashString('tea-and-tiles/' + key);
+    daily = { key, goal: DAILY_GOALS[seed % DAILY_GOALS.length], hands: 0, done: false };
+    game = new Game({ flowers: false, minFan: 0, length: 'east' }, seed);
+  } else {
+    daily = null;
+    const sv = opts.saved;
+    game = new Game(sv ? sv.rules : { ...s.rules }, Date.now());
+    if (sv) {
+      game.players.forEach((p, i) => (p.score = sv.scores[i]));
+      game.dealer = sv.dealer; game.roundWind = sv.roundWind; game.dealerships = sv.dealerships; game.handNo = sv.handNo;
+    }
+  }
+  const diff = opts.daily ? 'normal' : opts.saved?.difficulty ?? s.difficulty;
+  const auto = Q.get('auto');
+  const agents: Agent[] = [auto ? aiAgent('hard', my) : humanAgent(my), aiAgent(diff, my), aiAgent(diff, my), aiAgent(diff, my)];
+  ui.names = names();
+  layout();
+  renderHud();
+  void runGame(my, agents, diff);
+}
+
+async function runGame(my: number, agents: Agent[], diff: string) {
+  const g = game!;
+  const hook = makeHook(my);
+  try {
+    while (!g.over) {
+      const r = await playHand(g, agents, hook);
+      g.settle(r);
+      recordHand(r);
+      if (daily) {
+        daily.hands++;
+        if (!daily.done && r.winner === 0 && meetsGoal(daily.goal, r)) { daily.done = true; completeDaily(); }
+      } else {
+        data.saved = g.over ? null : { scores: g.players.map((p) => p.score), dealer: g.dealer, roundWind: g.roundWind, dealerships: g.dealerships, handNo: g.handNo, rules: g.rules, difficulty: diff as SavedGame['difficulty'] };
+        persist();
+      }
+      const last = g.over || (daily && (daily.done || daily.hands >= 4));
+      await showHandResult(r, !!last, my);
+      if (last) break;
+    }
+    finishGame(diff);
+  } catch (e) {
+    if (!(e instanceof Abort)) { console.error(e); toTitle(); }
+  }
+}
+
+function meetsGoal(gl: DailyGoal, r: HandResult) {
+  const keys = r.score?.items.map((i) => i.key) ?? [];
+  switch (gl) {
+    case 'win': return true;
+    case 'tsumo': return r.selfDrawn;
+    case 'fan3': return (r.score?.fan ?? 0) >= 3;
+    case 'dragon': return keys.includes('dragonPung') || keys.includes('bigDragons');
+    case 'concealed': return keys.includes('concealed') || keys.includes('sevenPairs') || keys.includes('thirteenOrphans');
+  }
+}
+
+function completeDaily() {
+  const st = data.stats;
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  if (st.lastDaily === todayKey()) return;
+  st.dailyStreak = st.lastDaily === todayKey(y) ? st.dailyStreak + 1 : 1;
+  st.lastDaily = todayKey();
+  st.bestDailyStreak = Math.max(st.bestDailyStreak, st.dailyStreak);
+  persist();
+  award('daily1');
+  if (st.dailyStreak >= 3) award('daily3');
+  toast(`<div><b>${t('dailyDone')}</b><small>${t('dailyStreak', { n: st.dailyStreak })}</small></div>`, 'award');
+}
+
+function recordHand(r: HandResult) {
+  const st = data.stats;
+  st.hands++;
+  if (r.winner === 0 && r.score) {
+    st.wins++;
+    if (r.selfDrawn) st.selfDraws++;
+    st.bestFan = Math.max(st.bestFan, r.score.fan);
+    const keys = r.score.items.map((i) => i.key);
+    award('win1');
+    if (st.wins >= 5) award('win5');
+    if (st.wins >= 25) award('win25');
+    if (r.selfDrawn) award('tsumo');
+    if (r.score.fan >= 5) award('fan5');
+    if (keys.includes('halfFlush') || keys.includes('fullFlush')) award('flush');
+    if (keys.includes('sevenPairs')) award('pairs');
+    if (r.score.limit) award('limit');
+    if (keys.includes('dragonPung') || keys.includes('bigDragons')) award('dragons');
+  }
+  persist();
+}
+
+function finishGame(diff: string) {
+  const g = game!;
+  const st = data.stats;
+  st.games++;
+  const order = [0, 1, 2, 3].sort((a, b) => g.players[b].score - g.players[a].score);
+  if (order[0] === 0) { st.firsts++; award('first'); if (diff === 'hard') award('hard'); }
+  if (st.games >= 3) award('games3');
+  if (!daily) data.saved = null;
+  persist();
+  showGameOver(order);
+}
+
+// ---------------------------------------------------------------- result screens
+function handTilesRow(r: HandResult): string {
+  const pl = game!.players[r.winner!];
+  const conc = pl.hand.map((x) => mini(x.k, x.id === r.winTile?.id ? 'hl' : '')).join('');
+  const melds = pl.melds.map((m) => `<span class="mg">${m.tiles.map((x, i) => mini(m.concealed && (i === 0 || i === 3) ? -1 : x.k)).join('')}</span>`).join('');
+  return `<div class="handrow"><span class="mg">${conc}</span>${melds}</div>`;
+}
+
+function showHandResult(r: HandResult, last: boolean, my: number): Promise<void> {
+  return new Promise((resolve) => {
+    const g = game!;
+    const nm = names();
+    let head: string;
+    if (r.winner === null) head = `<h2>${t('drawGame')}</h2><p class="sub">${t('exhausted')}</p>`;
+    else {
+      head = `<div class="res-av" style="background-image:url(${AVATARS[r.winner]})"></div>` +
+        `<h2>${r.winner === 0 ? t('youWon') : t('handWon', { name: nm[r.winner] })}</h2>` +
+        `<p class="sub">${r.selfDrawn ? t('selfDrawn') : t('fromDiscard', { name: nm[r.from!] })}</p>` + handTilesRow(r);
+    }
+    let fans = '';
+    if (r.score) {
+      fans = `<div class="fanlist">` + r.score.items.map((i) => `<div class="fi"><span>${t(`f_${i.key}` as Key)}${i.count && i.count > 1 ? ` ×${i.count}` : ''}</span><b>${i.fan}</b></div>`).join('') +
+        `<div class="fi total"><span>${r.score.limit ? t('limitHand') : t('totalFan')}</span><b>${r.score.fan} ${t('fan')}</b></div></div>`;
+    }
+    const scores = `<div class="scoretbl">` + [0, 1, 2, 3].map((s) => {
+      const d = r.deltas[s];
+      return `<div class="sr${s === r.winner ? ' w' : ''}"><span class="av" style="background-image:url(${AVATARS[s]})"></span><span class="n">${nm[s]}</span><span class="d ${d > 0 ? 'pos' : d < 0 ? 'neg' : ''}">${d > 0 ? '+' : ''}${d || '·'}</span><span class="s">${g.players[s].score}</span></div>`;
+    }).join('') + `</div>`;
+    const btn = last ? t('seeResults') : t('nextHand');
+    openModal(`<div class="panel result">${head}${fans}${scores}<div class="btnrow"><button class="btn primary go">${btn}</button></div></div>`, false);
+    if (r.winner === 0) confetti();
+    $('.go', modal).onclick = () => {
+      if (my !== session) return;
+      sfx('click');
+      closeModal();
+      resolve();
+    };
+  });
+}
+
+function showGameOver(order: number[]) {
+  const g = game!;
+  const nm = names();
+  sfx(order[0] === 0 ? 'fanfare' : 'drawgame');
+  if (order[0] === 0) confetti();
+  const places = order.map((s, i) => `<div class="pl p${i + 1}${s === 0 ? ' me' : ''}"><span class="rk">${t(`place${i + 1}` as Key)}</span><span class="av" style="background-image:url(${AVATARS[s]})"></span><span class="n">${nm[s]}</span><span class="s">${g.players[s].score}</span></div>`).join('');
+  const dl = daily ? `<p class="sub">${daily.done ? t('dailyDone') : goalText(daily.goal)}</p>` : '';
+  openModal(`<div class="panel gameover"><h2>${t('gameOver')}</h2>${dl}<div class="podium">${places}</div><div class="btnrow"><button class="btn ghost totitle">${t('quit')}</button><button class="btn primary again">${t('playAgain')}</button></div></div>`, false);
+  $('.again', modal).onclick = () => { sfx('click'); newGame(); };
+  $('.totitle', modal).onclick = () => { sfx('back'); toTitle(); };
+}
+
+function confetti() {
+  const box = h(`<div class="petals"></div>`);
+  for (let i = 0; i < 36; i++) {
+    const p = document.createElement('i');
+    p.style.left = `${Math.random() * 100}%`;
+    p.style.animationDelay = `${Math.random() * 1.2}s`;
+    p.style.animationDuration = `${2.6 + Math.random() * 1.8}s`;
+    p.style.setProperty('--r', `${Math.random() * 720 - 360}deg`);
+    p.style.setProperty('--x', `${Math.random() * 160 - 80}px`);
+    p.className = ['a', 'b', 'c'][i % 3];
+    box.appendChild(p);
+  }
+  document.body.appendChild(box);
+  setTimeout(() => box.remove(), 5200);
+}
+
+// ---------------------------------------------------------------- modal plumbing
+function openModal(html: string, dismissable = true, onClose?: () => void) {
+  modal.innerHTML = `<div class="scrim"></div>${html}`;
+  modal.className = 'open';
+  if (dismissable) {
+    $('.scrim', modal).onclick = () => { sfx('back'); closeModal(); onClose?.(); };
+  }
+  $$('[data-close]', modal).forEach((b) => (b.onclick = () => { sfx('back'); closeModal(); onClose?.(); }));
+}
+function closeModal() {
+  modal.className = '';
+  modal.innerHTML = '';
+}
+
+function openPause() {
+  if (!game) return;
+  setPaused(true);
+  const resume = () => { setPaused(false); };
+  openModal(`<div class="panel menu"><h2>${t('paused')}</h2>
+    <button class="btn primary resume">${t('resume')}</button>
+    <button class="btn howto">${t('howTo')}</button>
+    <button class="btn cust">${t('customize')}</button>
+    <button class="btn sett">${t('settings')}</button>
+    <button class="btn ghost quit">${t('quit')}</button></div>`, true, resume);
+  $('.resume', modal).onclick = () => { sfx('click'); closeModal(); resume(); };
+  $('.howto', modal).onclick = () => { sfx('click'); openHowTo(() => openPause()); };
+  $('.cust', modal).onclick = () => { sfx('click'); openCustomizer(() => openPause()); };
+  $('.sett', modal).onclick = () => { sfx('click'); openSettings(() => openPause()); };
+  $('.quit', modal).onclick = () => { sfx('back'); toTitle(); };
+}
+
+// ---------------------------------------------------------------- title
+function toTitle() {
+  session++;
+  pendingHuman?.reject(new Abort());
+  pendingHuman = null;
+  setPaused(false);
+  game = null;
+  daily = null;
+  closeModal();
+  document.body.classList.remove('ingame');
+  table.reset([]);
+  layout();
+  hud.innerHTML = '';
+  playMusic('title');
+  const dailyDone = data.stats.lastDaily === todayKey();
+  screen.className = 'title';
+  screen.innerHTML = `
+    <div class="title-art"></div>
+    <div class="title-top">
+      <div class="seg lang"><button data-l="en" class="${getLang() === 'en' ? 'on' : ''}">EN</button><button data-l="id" class="${getLang() === 'id' ? 'on' : ''}">ID</button></div>
+      <button class="ib t-full" aria-label="${t('fullscreen')}"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    </div>
+    <div class="title-card">
+      <div class="logo"><span class="l1">Tea</span><span class="amp">&amp;</span><span class="l2">Tiles</span></div>
+      <div class="logo-sub">${t('subtitle')}</div>
+      <div class="menu-btns">
+        ${data.saved ? `<button class="btn primary b-cont">${t('continue')}</button><button class="btn b-play">${t('newGame')}</button>` : `<button class="btn primary b-play">${t('play')}</button>`}
+        <button class="btn b-daily${dailyDone ? ' done' : ''}">${t('daily')}${dailyDone ? ' ✓' : ''}</button>
+        <div class="row2">
+          <button class="btn sm b-how">${t('howTo')}</button>
+          <button class="btn sm b-cust">${t('customize')}</button>
+        </div>
+        <div class="row2">
+          <button class="btn sm b-stats">${t('stats')}</button>
+          <button class="btn sm b-set">${t('settings')}</button>
+        </div>
+      </div>
+    </div>
+    <div class="title-tiles">${[31, 27, 9, 22, 32].map((k) => mini(k)).join('')}</div>`;
+  $$('.lang button', screen).forEach((b) => (b.onclick = () => { setLangAndSave(b.dataset.l as 'en' | 'id'); toTitle(); }));
+  $('.t-full', screen).onclick = () => toggleFullscreen();
+  $('.b-play', screen).onclick = () => { sfx('confirm'); if (!data.seenIntro) { data.seenIntro = true; persist(); openHowTo(() => newGame(), true); } else newGame(); };
+  const cont = $('.b-cont', screen);
+  if (cont) cont.onclick = () => { sfx('confirm'); newGame({ saved: data.saved! }); };
+  $('.b-daily', screen).onclick = () => {
+    sfx('click');
+    const seed = hashString('tea-and-tiles/' + todayKey());
+    const gl = DAILY_GOALS[seed % DAILY_GOALS.length];
+    openModal(`<div class="panel daily"><button class="x" data-close aria-label="${t('close')}">×</button><h2>${t('daily')}</h2>
+      <div class="daily-goal">${t('dailyGoal', { goal: goalText(gl) })}</div>
+      <p class="sub">${t('dailyStreak', { n: data.stats.dailyStreak })}</p>
+      ${dailyDone ? `<p class="note">${t('dailyAlready')}</p>` : ''}
+      <div class="btnrow"><button class="btn primary go">${t('play')}</button></div></div>`);
+    $('.go', modal).onclick = () => { sfx('confirm'); newGame({ daily: true }); };
+  };
+  $('.b-how', screen).onclick = () => { sfx('click'); openHowTo(); };
+  $('.b-cust', screen).onclick = () => { sfx('click'); openCustomizer(); };
+  $('.b-stats', screen).onclick = () => { sfx('click'); openStats(); };
+  $('.b-set', screen).onclick = () => { sfx('click'); openSettings(); };
+}
+
+function setLangAndSave(l: 'en' | 'id') {
+  data.settings.lang = l;
+  setLang(l);
+  ui.names = names();
+  persist();
+  sfx('click');
+}
+
+// ---------------------------------------------------------------- settings
+function seg(name: string, opts: [string, string][], cur: string) {
+  return `<div class="seg" data-s="${name}">${opts.map(([v, l]) => `<button data-v="${v}" class="${v === cur ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+}
+function toggle(name: string, on: boolean) {
+  return `<button class="tgl${on ? ' on' : ''}" data-t="${name}" role="switch" aria-checked="${on}"><i></i></button>`;
+}
+
+function openSettings(back?: () => void) {
+  const s = data.settings;
+  const row = (label: string, ctl: string) => `<div class="srow"><span class="sl">${label}</span>${ctl}</div>`;
+  openModal(`<div class="panel settings"><button class="x" data-close aria-label="${t('close')}">×</button><h2>${t('settings')}</h2><div class="scroll">
+    ${row(t('language'), seg('lang', [['en', 'English'], ['id', 'Indonesia']], s.lang))}
+    ${row(t('music'), `<input type="range" min="0" max="100" value="${Math.round(s.music * 100)}" data-r="music">`)}
+    ${row(t('sfx'), `<input type="range" min="0" max="100" value="${Math.round(s.sfx * 100)}" data-r="sfx">`)}
+    ${row(t('speed'), seg('speed', [['slow', t('slow')], ['normal', t('normal')], ['fast', t('fast')]], s.speed))}
+    <h3>${t('hints')}</h3>
+    ${row(t('labels'), toggle('labels', s.labels))}
+    ${row(t('autoHints'), toggle('autoHints', s.autoHints))}
+    ${row(t('helper'), toggle('helper', s.helper))}
+    ${row(t('tapTwice'), toggle('tapTwice', s.tapTwice))}
+    <h3>${t('rulesTab')}</h3>
+    ${row(t('difficulty'), seg('difficulty', [['easy', t('easy')], ['normal', t('normal')], ['hard', t('hard')]], s.difficulty))}
+    ${row(t('gameLength'), seg('length', [['east', t('eastOnly')], ['full', t('fullGame')]], s.rules.length))}
+    ${row(t('flowers'), toggle('flowers', s.rules.flowers))}
+    ${row(t('minFan'), seg('minFan', [['0', '0'], ['1', '1'], ['3', '3']], String(s.rules.minFan)))}
+    <p class="note">${t('rulesNote')}</p>
+    <div class="btnrow"><button class="btn ghost sm credits">${t('credits')}</button><button class="btn ghost sm danger reset">${t('resetData')}</button></div>
+  </div></div>`, true, back);
+  $$('.seg', modal).forEach((sg) => $$('button', sg).forEach((b) => (b.onclick = () => {
+    const v = b.dataset.v!;
+    const k = sg.dataset.s!;
+    if (k === 'lang') { setLangAndSave(v as 'en' | 'id'); if (!game) toTitle(); else renderHud(); openSettings(back); return; }
+    if (k === 'speed') s.speed = v as typeof s.speed;
+    if (k === 'difficulty') s.difficulty = v as typeof s.difficulty;
+    if (k === 'length') s.rules.length = v as 'east' | 'full';
+    if (k === 'minFan') s.rules.minFan = Number(v);
+    $$('button', sg).forEach((x) => x.classList.toggle('on', x === b));
+    sfx('click');
+    persist();
+  })));
+  $$('.tgl', modal).forEach((b) => (b.onclick = () => {
+    const k = b.dataset.t!;
+    const on = !b.classList.contains('on');
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-checked', String(on));
+    if (k === 'flowers') s.rules.flowers = on;
+    else (s as unknown as Record<string, boolean>)[k] = on;
+    ui.labels = s.labels;
+    sfx('click');
+    persist();
+    if (game) { renderHud(); draw(); }
+  }));
+  $$('input[type=range]', modal).forEach((r) => (r.oninput = () => {
+    const v = Number((r as HTMLInputElement).value) / 100;
+    if (r.dataset.r === 'music') s.music = v; else s.sfx = v;
+    setVolumes(s.sfx, s.music);
+    persist();
+  }));
+  $$('input[type=range]', modal).forEach((r) => (r.onchange = () => { if (r.dataset.r === 'sfx') sfx('clack'); }));
+  $('.reset', modal).onclick = () => {
+    if (!confirm(t('resetConfirm'))) return;
+    data = reset();
+    setLang(data.settings.lang);
+    applyLook();
+    setVolumes(data.settings.sfx, data.settings.music);
+    toTitle();
+  };
+  $('.credits', modal).onclick = () => { sfx('click'); openCredits(() => openSettings(back)); };
+}
+
+function openCredits(back: () => void) {
+  openModal(`<div class="panel credits"><button class="x" data-close aria-label="${t('close')}">×</button><h2>${t('credits')}</h2><div class="scroll">
+    <p><b>Tea &amp; Tiles</b> by Gianne Angely.</p>
+    <p>Illustrations made with Google Flow.</p>
+    <p>Tile characters: Noto Serif TC (SIL Open Font License). UI fonts: Fraunces, Nunito (SIL OFL).</p>
+    <p>Sound effects: Kenney (kenney.nl), CC0: Casino Audio, Interface Sounds, Music Jingles.</p>
+    <p>Music (CC0): “Hot Spring Town” by kistol, “Cozy Puzzle Title” by mintodog (OpenGameArt.org).</p>
+  </div></div>`, true, back);
+}
+
+// ---------------------------------------------------------------- how to play
+function openHowTo(back?: () => void, firstTime = false) {
+  let tab: 'rules' | 'tiles' | 'fan' = 'rules';
+  let page = 0;
+  const pages: [Key, Key, string][] = [
+    ['tut1h', 'tut1', `<div class="demo"><span class="mg">${[0, 1, 2].map((k) => mini(k)).join('')}</span><span class="mg">${[13, 13, 13].map((k) => mini(k)).join('')}</span><span class="mg">${[24, 25, 26].map((k) => mini(k)).join('')}</span><span class="mg">${[31, 31, 31].map((k) => mini(k)).join('')}</span><span class="mg">${[28, 28].map((k) => mini(k)).join('')}</span></div>`],
+    ['tut2h', 'tut2', `<div class="demo">${[2, 3, 10, 11, 12, 19, 19, 30].map((k, i) => mini(k, i === 7 ? 'lift' : '')).join('')}</div>`],
+    ['tut3h', 'tut3', `<div class="demo"><span class="callchip">${t('pung')}</span><span class="mg">${[22, 22, 22].map((k) => mini(k)).join('')}</span><span class="callchip">${t('chow')}</span><span class="mg">${[4, 5, 6].map((k) => mini(k)).join('')}</span></div>`],
+    ['tut4h', 'tut4', `<div class="demo"><span class="mg">${[9, 9, 11, 11, 15, 15, 18, 18, 22, 22, 27, 27, 33, 33].map((k) => mini(k)).join('')}</span></div>`],
+    ['tut5h', 'tut5', `<div class="demo"><span class="ok">${t('waitingFor')}</span>${[12, 15].map((k) => mini(k, 'hl')).join('')}</div>`],
+  ];
+  const render = () => {
+    let body = '';
+    if (tab === 'rules') {
+      const [hk, bk, demo] = pages[page];
+      body = `<div class="tut"><div class="tut-host"><div class="host-art"></div></div><div class="tut-body"><h3>${t(hk)}</h3><p>${t(bk)}</p>${demo}</div></div>
+        <div class="dots">${pages.map((_, i) => `<i class="${i === page ? 'on' : ''}"></i>`).join('')}</div>
+        <div class="btnrow"><button class="btn ghost prev" ${page === 0 ? 'disabled' : ''}>${t('prev')}</button>${page < pages.length - 1 ? `<button class="btn primary next">${t('next')}</button>` : `<button class="btn primary fin">${firstTime ? t('play') : t('done')}</button>`}</div>`;
+    } else if (tab === 'tiles') {
+      const grp = (label: Key, ks: number[]) => `<div class="tg"><h4>${t(label)}</h4><div class="tgr">${ks.map((k) => `<figure>${mini(k)}<figcaption>${tileName(k)}</figcaption></figure>`).join('')}</div></div>`;
+      const r = (a: number, n: number) => Array.from({ length: n }, (_, i) => a + i);
+      body = `<div class="scroll guide">${grp('suitChars', r(0, 9))}${grp('suitDots', r(9, 9))}${grp('suitBamboo', r(18, 9))}${grp('honorWinds', r(27, 4))}${grp('honorDragons', r(31, 3))}${grp('flowerTiles', r(34, 8))}</div>`;
+    } else {
+      const rows: [Key, string][] = [
+        ['f_chicken', '0'], ['f_selfDrawn', '1'], ['f_concealed', '1'], ['f_allChows', '1'], ['f_dragonPung', '1'], ['f_seatWind', '1'], ['f_roundWind', '1'],
+        ['f_lastTile', '1'], ['f_kongReplacement', '1'], ['f_robbingKong', '1'], ['f_allPungs', '3'], ['f_halfFlush', '3'], ['f_littleDragons', '+3'],
+        ['f_sevenPairs', '4'], ['f_fullFlush', '7'], ['f_bigDragons', '8'], ['f_allHonors', '10'], ['f_littleWinds', '10'],
+        ['f_bigWinds', '13'], ['f_fourConcealedPungs', '13'], ['f_thirteenOrphans', '13'], ['f_heavenly', '13'],
+      ];
+      body = `<div class="scroll fantbl">${rows.map(([k, v]) => `<div class="fi"><span>${t(k)}</span><b>${v}</b></div>`).join('')}
+        <p class="note">${getLang() === 'en' ? 'Points: self-draw, each opponent pays the base; on a discard, the discarder pays double. Base: 0 fan = 4, doubling up to 10+ fan = 512.' : 'Poin: tarik sendiri, setiap lawan membayar dasar; dari buangan, pembuang membayar dua kali. Dasar: 0 fan = 4, berlipat sampai 10+ fan = 512.'}</p></div>`;
+    }
+    openModal(`<div class="panel howto"><button class="x" data-close aria-label="${t('close')}">×</button><h2>${t('tutTitle')}</h2>
+      <div class="tabs"><button data-tab="rules" class="${tab === 'rules' ? 'on' : ''}">${t('rulesTab')}</button><button data-tab="tiles" class="${tab === 'tiles' ? 'on' : ''}">${t('tileGuide')}</button><button data-tab="fan" class="${tab === 'fan' ? 'on' : ''}">${t('fanTable')}</button></div>
+      ${body}</div>`, true, back);
+    $$('.tabs button', modal).forEach((b) => (b.onclick = () => { tab = b.dataset.tab as typeof tab; sfx('click'); render(); }));
+    const nx = $('.next', modal), pv = $('.prev', modal), fn = $('.fin', modal);
+    if (nx) nx.onclick = () => { page++; sfx('click'); render(); };
+    if (pv) pv.onclick = () => { if (page > 0) { page--; sfx('click'); render(); } };
+    if (fn) fn.onclick = () => { sfx('confirm'); closeModal(); back?.(); };
+  };
+  render();
+}
+
+// ---------------------------------------------------------------- stats
+function openStats() {
+  const st = data.stats;
+  const rate = st.hands ? Math.round((st.wins / st.hands) * 100) : 0;
+  const cell = (k: Key, v: string | number) => `<div class="stat"><b>${v}</b><span>${t(k)}</span></div>`;
+  const awards = AWARDS.map((a) => {
+    const got = data.awards.includes(a);
+    return `<div class="aw${got ? ' got' : ''}"><div class="medal">${mini(AWARD_TILE[a])}</div><div><b>${t(`a_${a}` as Key)}</b><small>${t(`a_${a}_d` as Key)}</small></div></div>`;
+  }).join('');
+  openModal(`<div class="panel stats"><button class="x" data-close aria-label="${t('close')}">×</button><h2>${t('stats')}</h2><div class="scroll">
+    <div class="statgrid">${cell('gamesPlayed', st.games)}${cell('handsWon', st.wins)}${cell('winRate', rate + '%')}${cell('bestFan', st.bestFan + ' ' + t('fan'))}${cell('selfDraws', st.selfDraws)}${cell('firstPlaces', st.firsts)}${cell('handsPlayed', st.hands)}${cell('bestStreak', st.bestDailyStreak)}</div>
+    <h3>${t('awards')} <small>${data.awards.length}/${AWARDS.length}</small></h3><div class="awgrid">${awards}</div></div></div>`);
+}
+
+// ---------------------------------------------------------------- customizer
+function openCustomizer(back?: () => void) {
+  const th = data.theme;
+  const unlocked = (p: (typeof PRESETS)[number]) => !p.unlock || data.awards.includes(p.unlock);
+  const sw = (key: 'felt' | 'face' | 'back', list: string[]) =>
+    `<div class="swatches" data-key="${key}">${list.map((c) => `<button class="sw${th[key] === c ? ' on' : ''}" data-c="${c}" style="--c:${c}" aria-label="${c}"></button>`).join('')}<label class="sw pick" style="--c:${th[key]}"><input type="color" value="${th[key]}"><span>+</span></label></div>`;
+  const presetCard = (p: (typeof PRESETS)[number]) => {
+    const u = unlocked(p);
+    return `<button class="preset${data.themeId === p.id ? ' on' : ''}${u ? '' : ' locked'}" data-p="${p.id}" style="--pf:${p.theme.felt};--pb:${p.theme.back};--pc:${p.theme.face}">
+      <span class="pv"><i class="f"></i><i class="b"></i></span><span class="pn">${t(`t_${p.id}` as Key)}</span>${u ? '' : `<span class="lk">${t('unlockBy', { a: t(`a_${p.unlock}` as Key) })}</span>`}</button>`;
+  };
+  const render = () => {
+    openModal(`<div class="panel custom"><button class="x" data-close aria-label="${t('close')}">×</button><h2>${t('customize')}</h2>
+      <div class="cust-wrap">
+        <div class="cust-preview" data-scene="${th.scene}"><div class="cp-felt"><div class="cp-tiles">${[0, 13, 22, 27, 31, 32].map((k) => mini(k)).join('')}</div><div class="cp-tiles backs">${[-1, -1, -1, -1].map((k) => mini(k)).join('')}</div></div></div>
+        <div class="cust-ctl scroll">
+          <h3>${t('presets')}</h3><div class="presets">${PRESETS.map(presetCard).join('')}</div>
+          <h3>${t('felt')}</h3>${sw('felt', FELT_SWATCHES)}
+          <h3>${t('tileFace')}</h3>${sw('face', FACE_SWATCHES)}
+          <h3>${t('tileBack')}</h3>${sw('back', BACK_SWATCHES)}
+          <h3>${t('pattern')}</h3><div class="chips">${BACK_PATTERNS.map((p) => `<button class="chip${th.pattern === p ? ' on' : ''}" data-pat="${p}">${t(`p_${p}` as Key)}</button>`).join('')}</div>
+          <h3>${t('scene')}</h3><div class="scenes">${SCENES.map((s) => `<button class="scn${th.scene === s ? ' on' : ''}" data-scn="${s}" data-scene="${s}"><span>${t(`s_${s}` as Key)}</span></button>`).join('')}</div>
+        </div>
+      </div></div>`, true, back);
+    $$('.preset', modal).forEach((b) => (b.onclick = () => {
+      const p = PRESETS.find((x) => x.id === b.dataset.p)!;
+      if (!unlocked(p)) { sfx('back'); return; }
+      data.theme = { ...p.theme };
+      data.themeId = p.id;
+      commit();
+    }));
+    $$('.swatches', modal).forEach((g) => {
+      const key = g.dataset.key as 'felt' | 'face' | 'back';
+      $$('button.sw', g).forEach((b) => (b.onclick = () => { data.theme[key] = b.dataset.c!; custom(); }));
+      const inp = $('input', g) as HTMLInputElement;
+      inp.oninput = () => { data.theme[key] = inp.value; applyLook(); (inp.parentElement as HTMLElement).style.setProperty('--c', inp.value); };
+      inp.onchange = () => { data.theme[key] = inp.value; custom(); };
+    });
+    $$('[data-pat]', modal).forEach((b) => (b.onclick = () => { data.theme.pattern = b.dataset.pat as Theme['pattern']; custom(); }));
+    $$('[data-scn]', modal).forEach((b) => (b.onclick = () => { data.theme.scene = b.dataset.scn as Theme['scene']; custom(); }));
+  };
+  const custom = () => { data.themeId = 'custom'; award('custom'); commit(); };
+  const commit = () => {
+    sfx('select');
+    applyLook();
+    persist();
+    const sc = (modal.querySelector('.cust-ctl') as HTMLElement)?.scrollTop ?? 0;
+    render();
+    const ctl = modal.querySelector('.cust-ctl') as HTMLElement;
+    if (ctl) ctl.scrollTop = sc;
+    if (game) draw();
+  };
+  render();
+}
+
+// ---------------------------------------------------------------- dev / test hooks
+declare global { interface Window { __tt: unknown } }
+window.__tt = {
+  get game() { return game; },
+  ui, data, newGame, toTitle, openSettings, openCustomizer, openHowTo, openStats, openPause, award,
+  setSpeed: (v: 'slow' | 'normal' | 'fast') => { data.settings.speed = v; },
+  showHandResult: (r: HandResult) => showHandResult(r, false, session),
+};
+
+// ---------------------------------------------------------------- go
+applyLook();
+setVolumes(data.settings.sfx, data.settings.music);
+layout();
+toTitle();
+// test hooks: ?screen=game|daily|settings|custom|howto|stats  &auto=1 (AI plays the human seat)  &lang=id  &theme=<preset>
+{
+  const l = Q.get('lang');
+  if (l === 'en' || l === 'id') { setLang(l); ui.names = names(); toTitle(); }
+  const th = Q.get('theme');
+  const p = PRESETS.find((x) => x.id === th);
+  if (p) { data.theme = { ...p.theme }; applyLook(); }
+  const sp = Q.get('speed');
+  if (sp === 'fast' || sp === 'slow' || sp === 'normal') data.settings.speed = sp;
+  const sc = Q.get('screen');
+  if (sc === 'game') newGame();
+  else if (sc === 'daily') newGame({ daily: true });
+  else if (sc === 'settings') openSettings();
+  else if (sc === 'custom') openCustomizer();
+  else if (sc === 'howto') openHowTo();
+  else if (sc === 'stats') openStats();
+}

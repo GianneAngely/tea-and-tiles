@@ -1,0 +1,329 @@
+import type { Game } from '../engine/game';
+import { glyphSVG, tileBackSVG, tileFaceSVG } from '../render/tileArt';
+import { t, type Key } from './i18n';
+
+export const BASE_W = 96, BASE_H = 132; // tile element base size (scaled down with transforms, stays crisp)
+
+export interface UIState {
+  selected: number | null;
+  canDiscard: boolean;
+  glow: Set<number>; // tiles to glow (claimable discard, hint, waits)
+  hintId: number | null;
+  reveal: boolean;
+  winner: number | null;
+  winTileId: number | null;
+  labels: boolean;
+  turn: number | null;
+  names: string[];
+  avatars: string[];
+  dealerSeat: number;
+}
+
+interface Place { x: number; y: number; rot: number; w: number; up: boolean; z: number; cls?: string; op?: number }
+
+const ROT = [0, -90, 180, 90];
+const rotVec = (x: number, y: number, deg: number): [number, number] => {
+  const r = (deg * Math.PI) / 180, c = Math.round(Math.cos(r)), s = Math.round(Math.sin(r));
+  return [x * c - y * s, x * s + y * c];
+};
+
+export interface Layout {
+  W: number; H: number; land: boolean; pad: number;
+  HW: number; OW: number; DW: number; MW: number;
+  cx: number; cy: number; box: number;
+  center: { l: number; t: number; r: number; b: number };
+  handY: number; meldRowY: number;
+  sideX: number; topY: number; sideMid: number;
+}
+
+export function computeLayout(W: number, H: number): Layout {
+  const land = W / H > 1.12;
+  const pad = Math.max(8, Math.round(Math.min(W, H) * 0.018));
+  const HW = land ? Math.min((W - 2 * pad) / 16.2, H * 0.098) : Math.min((W - 2 * pad) / 14.6, H * 0.068);
+  const HH = HW * 1.375;
+  const labelSpace0 = HW * 0.34;
+  // side columns live between the top row and the human hand
+  const sideAvail = H - pad - (HH + labelSpace0 + pad) - (pad + HW * 0.56 * 1.375) - pad * 2;
+  const OW = land ? Math.min(HW * 0.56, sideAvail / 15.6) : Math.min(HW * 0.8, W * 0.052);
+  const OH = OW * 1.375;
+  const MW = land ? HW * 0.8 : HW * 0.86;
+  const labelSpace = HW * 0.34;
+  const handY = H - pad - labelSpace - HH / 2;
+  const meldRowY = land ? handY : handY - HH / 2 - MW * 1.375 / 2 - pad * 0.8;
+  const bottomEdge = (land ? handY - HH / 2 : meldRowY - MW * 1.375 / 2) - pad * 1.2;
+  const topY = pad + OH / 2;
+  const sideX = pad + OH / 2;
+  const center = { l: pad + OH + pad, t: pad + OH + pad, r: W - pad - OH - pad, b: bottomEdge };
+  const cw = center.r - center.l, ch = center.b - center.t;
+  const DW = Math.min(cw, ch) / 15.8;
+  const box = DW * 4.6;
+  return {
+    W, H, land, pad, HW, OW, DW, MW, box,
+    cx: (center.l + center.r) / 2, cy: (center.t + center.b) / 2,
+    center, handY, meldRowY, sideX, topY,
+    sideMid: land ? (topY + OH / 2 + (handY - HH / 2 - labelSpace * 0)) / 2 : (center.t + center.b) / 2,
+  };
+}
+
+export class Table {
+  root: HTMLElement;
+  layer: HTMLElement;
+  tiles = new Map<number, HTMLElement>();
+  faces = new Set<number>();
+  badges: HTMLElement[] = [];
+  centerBox: HTMLElement;
+  L!: Layout;
+  onTileClick: (id: number) => void = () => {};
+  onTileHover: (id: number | null) => void = () => {};
+
+  constructor(root: HTMLElement) {
+    this.root = root;
+    root.innerHTML = '';
+    const felt = document.createElement('div');
+    felt.className = 'felt';
+    root.appendChild(felt);
+    this.centerBox = document.createElement('div');
+    this.centerBox.className = 'centerbox';
+    root.appendChild(this.centerBox);
+    this.layer = document.createElement('div');
+    this.layer.className = 'tiles';
+    root.appendChild(this.layer);
+    for (let s = 0; s < 4; s++) {
+      const b = document.createElement('div');
+      b.className = `badge seat${s}`;
+      root.appendChild(b);
+      this.badges.push(b);
+    }
+    this.layer.addEventListener('click', (e) => {
+      const el = (e.target as HTMLElement).closest('.tile') as HTMLElement | null;
+      if (el && el.classList.contains('mine')) this.onTileClick(Number(el.dataset.id));
+    });
+    this.layer.addEventListener('pointerover', (e) => {
+      const el = (e.target as HTMLElement).closest('.tile') as HTMLElement | null;
+      if ((e as PointerEvent).pointerType === 'mouse') this.onTileHover(el && el.classList.contains('mine') ? Number(el.dataset.id) : null);
+    });
+    this.layer.addEventListener('pointerleave', () => this.onTileHover(null));
+  }
+
+  /** Create elements for a fresh set of tiles (each hand). */
+  reset(ids: { id: number; k: number }[]) {
+    this.layer.innerHTML = '';
+    this.tiles.clear();
+    this.faces.clear();
+    for (const { id, k } of ids) {
+      const el = document.createElement('div');
+      el.className = 'tile down hidden';
+      el.dataset.id = String(id);
+      el.dataset.k = String(k);
+      el.innerHTML = tileBackSVG() + `<span class="lbl"></span>`;
+      el.style.transform = this.wallTransform();
+      this.layer.appendChild(el);
+      this.tiles.set(id, el);
+    }
+  }
+
+  private wallTransform() {
+    const L = this.L;
+    if (!L) return '';
+    return `translate(${L.cx - BASE_W / 2}px, ${L.cy - BASE_H / 2}px) scale(${(L.DW / BASE_W) * 0.6})`;
+  }
+
+  resize(W: number, H: number) {
+    this.L = computeLayout(W, H);
+    this.root.style.setProperty('--dw', `${this.L.DW}px`);
+    this.root.style.setProperty('--hw', `${this.L.HW}px`);
+    this.root.classList.toggle('land', this.L.land);
+    this.root.classList.toggle('port', !this.L.land);
+  }
+
+  private place(el: HTMLElement, p: Place) {
+    const s = p.w / BASE_W;
+    el.style.transform = `translate(${(p.x - BASE_W / 2).toFixed(1)}px, ${(p.y - BASE_H / 2).toFixed(1)}px) rotate(${p.rot}deg) scale(${s.toFixed(4)})`;
+    el.style.zIndex = String(p.z);
+    el.style.opacity = p.op === undefined ? '' : String(p.op);
+    if (p.up) {
+      const id = Number(el.dataset.id);
+      if (!this.faces.has(id)) {
+        this.faces.add(id);
+        el.insertAdjacentHTML('afterbegin', tileFaceSVG(Number(el.dataset.k)));
+      }
+    }
+    el.classList.toggle('down', !p.up);
+    el.classList.remove('hidden');
+  }
+
+  render(g: Game, ui: UIState) {
+    const L = this.L;
+    const seen = new Set<number>();
+    const put = (id: number, p: Place, cls: string[] = []) => {
+      const el = this.tiles.get(id);
+      if (!el) return;
+      seen.add(id);
+      this.place(el, p);
+      el.className = ['tile', p.up ? '' : 'down', ...cls].filter(Boolean).join(' ');
+    };
+
+    for (let s = 0; s < 4; s++) {
+      const pl = g.players[s];
+      const rot = ROT[s];
+      const human = s === 0;
+      const showFace = human || ui.reveal;
+      // ---------- concealed hand ----------
+      const w = human ? L.HW : ui.reveal ? L.OW * 1.08 : L.OW;
+      const h = w * 1.375;
+      const drawn = pl.lastDraw && pl.hand.length % 3 === 2 ? pl.lastDraw.id : null;
+      const hand = pl.hand.filter((x) => x.id !== drawn);
+      const order = drawn !== null ? [...hand, pl.lastDraw!] : hand;
+      const gapDrawn = w * 0.35;
+      const mw = human ? L.MW : w * 1.0;
+      const meldTiles = pl.melds.reduce((a, m) => a + Math.min(3, m.tiles.length), 0);
+      const meldWidth = meldTiles * mw + pl.melds.length * mw * 0.22;
+      const handWidth = order.length * w + (drawn !== null ? gapDrawn : 0);
+      const sameRow = !human || L.land;
+      const total = handWidth + (sameRow && pl.melds.length ? meldWidth + w * 0.5 : 0);
+
+      // seat anchor in screen coords and axis length
+      let ax: number, ay: number;
+      if (s === 0) { ax = L.W / 2; ay = L.handY; }
+      else if (s === 1) { ax = L.W - L.sideX; ay = L.sideMid; }
+      else if (s === 2) { ax = L.W / 2; ay = L.topY; }
+      else { ax = L.sideX; ay = L.sideMid; }
+      if (ui.reveal && !human) {
+        // opened hands slide a bit toward the table so they read better
+        const [ox, oy] = rotVec(0, -h * 0.2, rot);
+        ax += ox; ay += oy;
+      }
+      const toScreen = (lx: number, ly: number): [number, number] => {
+        const [dx, dy] = rotVec(lx, ly, rot);
+        return [ax + dx, ay + dy];
+      };
+      let x = -total / 2;
+      order.forEach((tile, i) => {
+        if (drawn !== null && i === order.length - 1) x += gapDrawn;
+        const lx = x + w / 2;
+        let ly = 0;
+        const sel = human && ui.selected === tile.id;
+        if (sel) ly -= h * 0.22;
+        if (ui.winner === s && ui.reveal) ly -= h * 0.12;
+        const [sx, sy] = toScreen(lx, ly);
+        const cls: string[] = [];
+        if (human) {
+          cls.push('mine');
+          if (ui.canDiscard) cls.push('can');
+          if (sel) cls.push('sel');
+          if (ui.labels) cls.push('labeled');
+        }
+        if (ui.glow.has(tile.id)) cls.push('glow');
+        if (ui.hintId === tile.id) cls.push('hint');
+        if (ui.winTileId === tile.id) cls.push('wintile');
+        put(tile.id, { x: sx, y: sy, rot, w, up: showFace, z: 100 + i }, cls);
+        x += w;
+      });
+      // ---------- melds ----------
+      if (pl.melds.length) {
+        let mStart: number, ly: number;
+        if (sameRow) { mStart = -total / 2 + handWidth + w * 0.5; ly = (h - mw * 1.375) / 2; }
+        else { mStart = L.W / 2 - L.pad - meldWidth - L.W / 2; ly = L.meldRowY - L.handY; }
+        if (!human && !ui.reveal) ly = (h - mw * 1.375) / 2;
+        let mx = mStart;
+        for (const m of pl.melds) {
+          const n = m.tiles.length;
+          for (let i = 0; i < n; i++) {
+            const tl = m.tiles[i];
+            const up = !(m.concealed && (i === 0 || i === 3));
+            let lx = mx + mw / 2 + Math.min(i, 2) * mw;
+            let tly = ly;
+            if (i === 3) { lx = mx + mw / 2 + mw; tly = ly - mw * 0.36; }
+            const [sx, sy] = toScreen(lx, tly);
+            put(tl.id, { x: sx, y: sy, rot, w: mw, up, z: 60 + i + (i === 3 ? 10 : 0) }, ['meld', ui.glow.has(tl.id) ? 'glow' : '']);
+          }
+          mx += Math.min(3, n) * mw + mw * 0.22;
+        }
+      }
+      // ---------- flowers (small, beside the badge) ----------
+      pl.flowers.forEach((f, i) => {
+        const fw = L.DW * 0.8;
+        const [bx, by] = this.badgeAnchor(s);
+        put(f.id, { x: bx + i * fw * 1.02, y: by, rot: 0, w: fw, up: true, z: 40 }, ['flower']);
+      });
+      // ---------- discards ----------
+      const cols = 6;
+      pl.discards.forEach((tile, i) => {
+        const r = Math.floor(i / cols), c = i % cols;
+        const row = Math.min(r, 3);
+        const lx = L.box / 2 - 6 * L.DW + c * L.DW + L.DW / 2 + (r > 3 ? L.DW * 0.3 : 0);
+        const ly = L.box / 2 + L.DW * 0.25 + row * L.DW * 1.31 + L.DW * 0.69 - (r > 3 ? L.DW * 0.25 : 0);
+        const [dx, dy] = rotVec(lx, ly, rot);
+        const last = g.lastDiscard?.tile.id === tile.id;
+        const cls = ['disc'];
+        if (last) cls.push('last');
+        if (ui.glow.has(tile.id)) cls.push('glow');
+        put(tile.id, { x: L.cx + dx, y: L.cy + dy, rot, w: L.DW, up: true, z: 10 + i + (r > 3 ? 30 : 0) }, cls);
+      });
+    }
+    // everything else (the wall) stays hidden in the middle
+    for (const [id, el] of this.tiles) {
+      if (seen.has(id)) continue;
+      el.className = 'tile down hidden';
+      el.style.transform = this.wallTransform();
+    }
+    this.renderCenter(g, ui);
+    this.renderBadges(g, ui);
+  }
+
+  badgeAnchor(s: number): [number, number] {
+    const L = this.L;
+    const c = L.center;
+    const bw = L.land ? 168 : 58;
+    if (s === 0) return [c.l + 8, c.b - 8];
+    if (s === 1) return [c.r - bw, c.b - 8];
+    if (s === 2) return [c.r - bw, c.t + 70];
+    return [c.l + 8, c.t + 70];
+  }
+
+  renderCenter(g: Game, ui: UIState) {
+    const L = this.L;
+    const box = this.centerBox;
+    box.style.left = `${L.cx - L.box / 2}px`;
+    box.style.top = `${L.cy - L.box / 2}px`;
+    box.style.width = box.style.height = `${L.box}px`;
+    const windKey = (['windE', 'windS', 'windW', 'windN'] as Key[]);
+    const winds = '東南西北';
+    let html = `<div class="cb-round">${t('roundOf', { w: t(windKey[g.roundWind]) })}</div>`;
+    html += `<div class="cb-wall"><b>${g.wall.length}</b><span>${t('wallLeft', { n: '' }).trim()}</span></div>`;
+    for (let s = 0; s < 4; s++) {
+      const sw = g.seatWind(s);
+      html += `<div class="cb-seat cb-s${s}${ui.turn === s ? ' on' : ''}${g.dealer === s ? ' dealer' : ''}"><span>${glyphSVG(winds[sw])}</span></div>`;
+    }
+    box.innerHTML = html;
+  }
+
+  renderBadges(g: Game, ui: UIState) {
+    const winds = '東南西北';
+    for (let s = 0; s < 4; s++) {
+      const b = this.badges[s];
+      const [x, y] = this.badgeAnchor(s);
+      const pl = g.players[s];
+      b.style.left = `${x}px`;
+      b.style.top = `${y}px`;
+      b.classList.toggle('turn', ui.turn === s);
+      b.classList.toggle('won', ui.winner === s);
+      b.innerHTML = `<div class="av" style="background-image:url(${ui.avatars[s]})"></div>` +
+        `<div class="bd"><div class="nm">${ui.names[s]}</div><div class="sc">${pl.score.toLocaleString()}</div></div>` +
+        `<div class="wd${g.dealer === s ? ' dealer' : ''}" title="${g.dealer === s ? t('dealer') : ''}">${glyphSVG(winds[g.seatWind(s)])}</div>`;
+    }
+  }
+
+  /** Screen point of a seat (for call bubbles). */
+  seatPoint(s: number): [number, number] {
+    const L = this.L;
+    if (s === 0) return [L.W / 2, L.handY - L.HW * 1.6];
+    if (s === 1) return [L.W - L.sideX - L.OW * 2.4, L.cy];
+    if (s === 2) return [L.W / 2, L.topY + L.OW * 2.2];
+    return [L.sideX + L.OW * 2.4, L.cy];
+  }
+
+  tileRect(id: number): DOMRect | null {
+    return this.tiles.get(id)?.getBoundingClientRect() ?? null;
+  }
+}
