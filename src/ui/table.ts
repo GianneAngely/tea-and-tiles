@@ -150,6 +150,7 @@ export class Table {
     this.root.style.setProperty('--hw', `${this.L.HW}px`);
     document.body.classList.toggle('land', this.L.land);
     document.body.classList.toggle('port', !this.L.land);
+    document.body.classList.toggle('short', this.L.land && H < 500);
   }
 
   private place(el: HTMLElement, p: Place) {
@@ -185,14 +186,23 @@ export class Table {
       const human = s === 0;
       const showFace = human || ui.reveal;
       // ---------- concealed hand ----------
-      const w = human ? L.HW : ui.reveal ? L.OW * 1.08 : L.OW;
+      let w = human ? L.HW : ui.reveal ? L.OW * 1.08 : L.OW;
+      if (!human) {
+        // kongs make a row longer: shrink an opponent's row so it never runs past its space
+        const tiles = pl.hand.length + pl.melds.reduce((a, m) => a + m.tiles.length, 0);
+        const len = tiles * w + (pl.melds.length * 0.22 + 0.5 + 0.35) * w;
+        const max = s === 2
+          ? L.W - 2 * (2 * L.pad + L.OW * 1.375) - (L.land ? 0 : 2 * (40 + 6))
+          : L.handY - L.HW * 1.375 / 2 - (L.topY + L.OW * 1.375 / 2) - 2 * L.pad;
+        if (len > max) w *= max / len;
+      }
       const h = w * 1.375;
       const drawn = pl.lastDraw && pl.hand.length % 3 === 2 ? pl.lastDraw.id : null;
       const hand = pl.hand.filter((x) => x.id !== drawn);
       const order = drawn !== null ? [...hand, pl.lastDraw!] : hand;
       const gapDrawn = w * 0.35;
       const mw = human ? L.MW : w * 1.0;
-      const meldTiles = pl.melds.reduce((a, m) => a + Math.min(3, m.tiles.length), 0);
+      const meldTiles = pl.melds.reduce((a, m) => a + m.tiles.length, 0);
       const meldWidth = meldTiles * mw + pl.melds.length * mw * 0.22;
       const handWidth = order.length * w + (drawn !== null ? gapDrawn : 0);
       const sameRow = !human || L.land;
@@ -247,13 +257,11 @@ export class Table {
           for (let i = 0; i < n; i++) {
             const tl = m.tiles[i];
             const up = !(m.concealed && (i === 0 || i === 3));
-            let lx = mx + mw / 2 + Math.min(i, 2) * mw;
-            let tly = ly;
-            if (i === 3) { lx = mx + mw / 2 + mw; tly = ly - mw * 0.36; }
-            const [sx, sy] = toScreen(lx, tly);
-            put(tl.id, { x: sx, y: sy, rot, w: mw, up, z: 60 + i + (i === 3 ? 10 : 0) }, ['meld', ui.glow.has(tl.id) ? 'glow' : '']);
+            // every meld (kongs included) sits flush on one line
+            const [sx, sy] = toScreen(mx + mw / 2 + i * mw, ly);
+            put(tl.id, { x: sx, y: sy, rot, w: mw, up, z: 60 + i }, ['meld', ui.glow.has(tl.id) ? 'glow' : '']);
           }
-          mx += Math.min(3, n) * mw + mw * 0.22;
+          mx += n * mw + mw * 0.22;
         }
       }
       // ---------- flowers (small, beside the badge) ----------

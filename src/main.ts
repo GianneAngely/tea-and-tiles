@@ -171,7 +171,8 @@ function positionHud() {
   const strip = $('.helper-strip', hud);
   if (strip) strip.style.top = `${L.stripY}px`;
   const bar = $('.actionbar', hud);
-  if (bar) bar.style.top = `${L.land ? L.stripY - STRIP_H - 4 : L.center.b - 66}px`; // portrait: clear the corner badges
+  const short = L.land && L.H < 500; // phone landscape: bar sits over the helper strip so ponds and center stay visible
+  if (bar) bar.style.top = `${short ? L.stripY + 2 : L.land ? L.stripY - STRIP_H - 4 : L.center.b - 66}px`; // portrait: clear the corner badges
   const pill = $('.daily-pill', hud);
   if (pill) pill.style.top = `${L.center.t + (L.land ? 4 : 64)}px`;
 }
@@ -258,6 +259,7 @@ function actionBar(html: string) {
   if (!bar) return;
   bar.innerHTML = html;
   bar.classList.toggle('show', !!html);
+  hud.classList.toggle('claiming', !!html);
 }
 
 function humanAgent(my: number): Agent {
@@ -925,7 +927,7 @@ function openCustomizer(back?: () => void) {
 declare global { interface Window { __tt: unknown } }
 window.__tt = {
   get game() { return game; },
-  ui, data, newGame, toTitle, openSettings, openCustomizer, openHowTo, openStats, openPause, award,
+  ui, data, newGame, toTitle, draw, openSettings, openCustomizer, openHowTo, openStats, openPause, award,
   setSpeed: (v: 'slow' | 'normal' | 'fast') => { data.settings.speed = v; },
   showHandResult: (r: HandResult) => showHandResult(r, false, session),
 };
@@ -941,7 +943,7 @@ toTitle();
   if (l === 'en' || l === 'id') { setLang(l); ui.names = names(); toTitle(); }
   const th = Q.get('theme');
   const p = PRESETS.find((x) => x.id === th);
-  if (p) { data.theme = { ...p.theme }; data.themeId = p.id; applyLook(); }
+  if (p) { data.theme = { ...p.theme }; if (!p.unlock) data.themeId = p.id; applyLook(); }
   const sp = Q.get('speed');
   if (sp === 'fast' || sp === 'slow' || sp === 'normal') data.settings.speed = sp;
   const sc = Q.get('screen');
