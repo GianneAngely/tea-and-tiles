@@ -38,7 +38,7 @@ interface TileObj {
   anim: Anim | null;
   shown: boolean;
   slot: number;
-  sw: { fp: THREE.Vector3; fq: THREE.Quaternion; fs: number; to: THREE.Vector3; t0: number } | null; // sweep into the hole
+  sw: { fp: THREE.Vector3; fq: THREE.Quaternion; fs: number; mp: THREE.Vector3; q1: THREE.Quaternion; pre: boolean; to: THREE.Vector3; t0: number; d: number } | null; // sweep into the hole
   mine: boolean;
   can: boolean;
   glow: string | null;
@@ -56,7 +56,7 @@ const easeBack = (u: number) => { const c = 1.6; return 1 + (c + 1) * Math.pow(u
 const RISE = { open: 0.25, first: 0.55, gap: 0.14, dur: 0.55, close: 0.2 };
 const HUB_R = 2.6; // the round centre hub (lifts like a real auto table)
 const HUB_LIFT = 0.95;
-const SWEEP = { up: 0.28, go: 0.12, dur: 0.6, down: 0.25 }; // hub up, tiles into the hole, hub down
+const SWEEP = { up: 0.3, wave: 0.16, side: 0.04, drop: 0.2, down: 0.2 }; // hub up, tiles slide into the hole in waves, hub down
 const RISE_END = RISE.first + RISE.gap * 3 + RISE.dur + RISE.close;
 const DROP = 1.9; // how far below the felt the walls start
 
@@ -131,9 +131,9 @@ export class Table3D {
   private hubY = 0; // current lift
   private hubUp = false;
   private sweepAt = -1;
+  private sweepEnd = -1;
   private slots: THREE.Mesh[] = [];
   private riseAt = -1;
-  private flatDown = qx(180);
   // animation clock in seconds; timeScale < 1 gives slow motion (preview capture)
   private clock = 0;
   private lastReal = -1;
@@ -507,14 +507,41 @@ export class Table3D {
     this.marker.visible = false;
     this.hubUp = true;
     this.sweepAt = this.clock;
+    // calm, like a real table: hands lie down first, then the tiles slide over the felt into the hole in
+    // waves from the inside out (discards, wall, hands and melds), side by side, so nothing crosses a stack
+    const dirs = [0, 1, 2, 3].map((i) => seatPos(i, 0, 0, 1));
+    let end = this.clock;
+    // own hand, left to right, so it can be laid out on the felt in order
+    const rig = this.order.filter((o) => o.g.parent !== this.scene).sort((p, q) => p.g.getWorldPosition(new THREE.Vector3()).x - q.g.getWorldPosition(new THREE.Vector3()).x);
+    const rnd = (n: number) => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); };
     for (const o of this.order) {
-      if (o.g.parent !== this.scene) this.scene.attach(o.g);
-      const a = Math.random() * Math.PI * 2, r = Math.random() * (HUB_R - 0.9);
-      o.sw = { fp: o.g.position.clone(), fq: o.g.quaternion.clone(), fs: o.g.scale.x, to: new THREE.Vector3(Math.cos(a) * r, -1.6, Math.sin(a) * r), t0: this.clock + SWEEP.up + Math.random() * SWEEP.go };
+      const ri = rig.indexOf(o);
+      if (ri >= 0) this.scene.attach(o.g);
+      const fp = o.g.position.clone();
+      let side = 0, best = -Infinity;
+      dirs.forEach((d, i) => { const v = d.x * fp.x + d.z * fp.z; if (v > best) { best = v; side = i; } });
+      const inWall = o.pose !== null && !o.pose.rig && Math.abs(best - WALL_R) < 0.6 && o.pose.q.equals(this.wallPose(o.slot).q);
+      const group = ri >= 0 || best > WALL_R + 0.8 ? 2 : inWall ? 1 : 0;
+      // hands tip over face down where they are; the own hand lies down in a row on the felt at the seat edge
+      const pre = group === 2;
+      if (ri >= 0) side = 0;
+      const mp = ri >= 0 ? seatPos(0, (ri - (rig.length - 1) / 2) * 1.03, TT / 2, HAND_R - 1.6) : fp.clone();
+      if (pre) mp.y = TT / 2;
+      const q1 = pre ? qYaw(side).multiply(qx(180)) : o.g.quaternion.clone();
+      // a wall stack (both layers) moves as one piece; tiles keep their height and slide flat into the hole
+      const key = inWall ? Math.floor(o.slot / 2) + 1 : o.id + 500;
+      const a = Math.atan2(mp.z, mp.x) + (rnd(key) - 0.5) * 0.25, r = 0.5 + rnd(key + 0.37) * 1.3;
+      const to = new THREE.Vector3(Math.cos(a) * r, -1.6, Math.sin(a) * r);
+      const dist = Math.hypot(mp.x - to.x, mp.z - to.z);
+      const t0 = this.clock + SWEEP.up + group * SWEEP.wave + side * SWEEP.side + rnd(key + 0.71) * 0.06;
+      const d = 0.35 + dist * 0.02;
+      o.sw = { fp, fq: o.g.quaternion.clone(), fs: o.g.scale.x, mp, q1, pre, to, t0, d };
       o.anim = null;
+      end = Math.max(end, t0 + d + SWEEP.drop);
     }
+    this.sweepEnd = end;
     this.labelLayer.style.visibility = 'hidden';
-    return Math.round(((SWEEP.up + SWEEP.go + SWEEP.dur + SWEEP.down) * 1000) / this.timeScale);
+    return Math.round(((end - this.clock + SWEEP.down) * 1000) / this.timeScale);
   }
 
   /**
@@ -938,13 +965,23 @@ export class Table3D {
     // tile animation
     for (const o of this.order) {
       if (o.sw) {
-        // slide flat toward the hole under the lifted hub, then drop out of sight
-        const u = Math.max(0, Math.min(1, (now - o.sw.t0) / SWEEP.dur));
-        const slide = easeIO(Math.min(1, u / 0.7)), drop = Math.max(0, (u - 0.62) / 0.38);
-        o.g.position.set(o.sw.fp.x + (o.sw.to.x - o.sw.fp.x) * slide, 0, o.sw.fp.z + (o.sw.to.z - o.sw.fp.z) * slide);
-        o.g.position.y = (o.sw.fp.y + (TT / 2 - o.sw.fp.y) * Math.min(1, u * 2.5)) + (o.sw.to.y - TT / 2) * drop * drop;
-        o.g.quaternion.slerpQuaternions(o.sw.fq, this.flatDown, Math.min(1, u * 2.5));
-        o.g.scale.setScalar(o.sw.fs + (1 - o.sw.fs) * Math.min(1, u * 2.5));
+        const w = o.sw;
+        if (w.pre && now < w.t0) {
+          // hands tip over in place, face down on the felt
+          const k = easeIO(Math.min(1, (now - this.sweepAt) / 0.32));
+          o.g.position.lerpVectors(w.fp, w.mp, k);
+          o.g.quaternion.slerpQuaternions(w.fq, w.q1, k);
+          o.g.scale.setScalar(w.fs + (1 - w.fs) * k);
+          continue;
+        }
+        const e = easeIO(Math.max(0, Math.min(1, (now - w.t0) / w.d)));
+        // slide flat on the felt (no hop), then drop into the hole
+        const dd = Math.max(0, Math.min(1, (now - w.t0 - w.d) / SWEEP.drop));
+        // the top layer of a wall stack eases down onto the felt before it reaches the raised hub
+        const y = w.mp.y + (TT / 2 - w.mp.y) * easeIO(Math.max(0, (e - 0.45) / 0.4));
+        o.g.position.set(w.mp.x + (w.to.x - w.mp.x) * e, y + (w.to.y - y) * dd * dd, w.mp.z + (w.to.z - w.mp.z) * e);
+        o.g.quaternion.copy(w.pre ? w.q1 : w.fq);
+        o.g.scale.setScalar(w.pre ? 1 : w.fs);
         continue;
       }
       const a = o.anim, p = o.pose;
@@ -994,7 +1031,10 @@ export class Table3D {
         }
       }
     }
-    if (this.sweepAt > 0 && now - this.sweepAt > SWEEP.up + SWEEP.go + SWEEP.dur) this.hubUp = false;
+    if (this.sweepAt > 0 && now > this.sweepEnd) this.hubUp = false;
+    // Light graphics (phones): the moving tiles cast no shadows during the cycle, to keep the frame rate up
+    const castTiles = this.quality === 'high' || (this.sweepAt < 0 && this.riseAt < 0);
+    this.ivoryIM.castShadow = this.backIM.castShadow = castTiles;
     this.hubY += ((this.hubUp ? HUB_LIFT : 0) - this.hubY) * 0.2;
     if (Math.abs(this.hubY) < 1e-3) this.hubY = 0;
     // shuffle inside the table: the hub hums (tiny shake) and a warm glow breathes around it

@@ -368,7 +368,7 @@ function aiAgent(diff: Parameters<typeof makeAI>[0], my: number): Agent {
 let handsShown = 0; // hands dealt on this table since the game started (the first has nothing to sweep)
 /** Walls rising out of the table: on by default, off on Light graphics or with reduced motion. */
 function autoTableOn() {
-  return data.settings.autoTable && !(use3D && data.settings.quality === 'low') && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  return data.settings.autoTable && !matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
 function makeHook(my: number) {

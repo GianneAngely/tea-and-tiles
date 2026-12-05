@@ -9,8 +9,8 @@ const browser = await puppeteer.launch({ executablePath: '/Applications/Google C
 const page = await browser.newPage();
 const mobile = w < h || h < 500;
 await page.setViewport({ width: w, height: h, deviceScaleFactor: Number(dpr), isMobile: mobile, hasTouch: mobile });
-// phones default to Light graphics (auto-table off there): force Rich so the cycle can be checked on phone sizes
-await page.evaluateOnNewDocument(() => { try { const k = 'teaandtiles.v1'; const d = JSON.parse(localStorage.getItem(k) || '{}'); d.settings = { ...(d.settings || {}), quality: 'high', autoTable: true }; localStorage.setItem(k, JSON.stringify(d)); } catch { /* ignore */ } });
+// graphics level from env Q (high | low; phones default to low)
+await page.evaluateOnNewDocument((q) => { try { const k = 'teaandtiles.v1'; const d = JSON.parse(localStorage.getItem(k) || '{}'); d.settings = { ...(d.settings || {}), quality: q, autoTable: true }; localStorage.setItem(k, JSON.stringify(d)); } catch { /* ignore */ } }, process.env.Q || 'high');
 await page.goto(`${base}/?screen=game&auto=1&speed=fast&theme=${theme}`, { waitUntil: 'networkidle0' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // wait for the first hand result
