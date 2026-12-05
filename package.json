@@ -19,6 +19,7 @@
     "@fontsource/fraunces": "^5.3.0",
     "@fontsource/nunito": "^5.3.0",
     "@types/three": "^0.187.0",
+    "peerjs": "^1.5.5",
     "three": "^0.187.0"
   }
 }

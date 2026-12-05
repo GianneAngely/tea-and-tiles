@@ -509,6 +509,14 @@ export class Table3D {
     for (let i = ids.length; i < 144; i++) for (const im of [this.ivoryIM, this.backIM, this.ivoryRig, this.backRig]) im.setMatrixAt(i, this.zero);
   }
 
+  /** Online guests: a tile that was sent face down is now known. */
+  setKind(id: number, k: number) {
+    const o = this.tiles.get(id);
+    if (!o || o.k === k) return;
+    o.k = k;
+    o.face.geometry = this.faceGeo[k];
+  }
+
   /**
    * End of a hand: the console sinks and every tile on the table slides into the centre hole.
    * Returns how long it takes (ms).
@@ -888,6 +896,8 @@ export class Table3D {
       const pl = g.players[s];
       b.classList.toggle('turn', ui.turn === s);
       b.classList.toggle('won', ui.winner === s);
+      b.classList.toggle('mic', (ui.talk?.[s] ?? 0) > 0);
+      b.classList.toggle('speaking', ui.talk?.[s] === 2);
       b.innerHTML = `<div class="av" style="background-image:url(${ui.avatars[s]})"></div>` +
         `<div class="bd"><div class="nm">${ui.names[s]}</div><div class="sc">${pl.score.toLocaleString()}</div></div>` +
         `<div class="wd${g.dealer === s ? ' dealer' : ''}" title="${g.dealer === s ? t('dealer') : ''}">${glyphSVG(winds[g.seatWind(s)])}</div>`;

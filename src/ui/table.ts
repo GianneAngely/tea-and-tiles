@@ -16,6 +16,8 @@ export interface UIState {
   turn: number | null;
   names: string[];
   avatars: string[];
+  /** online voice per seat: 0 no mic, 1 mic on, 2 speaking */
+  talk?: number[];
   dealerSeat: number;
 }
 
@@ -119,6 +121,14 @@ export class Table {
       if ((e as PointerEvent).pointerType === 'mouse') this.onTileHover(el && el.classList.contains('mine') ? Number(el.dataset.id) : null);
     });
     this.layer.addEventListener('pointerleave', () => this.onTileHover(null));
+  }
+
+  /** Online guests: a tile that was sent face down is now known. */
+  setKind(id: number, k: number) {
+    const el = this.tiles.get(id);
+    if (!el || el.dataset.k === String(k)) return;
+    el.dataset.k = String(k);
+    if (this.faces.has(id)) { el.querySelector('svg')?.remove(); el.insertAdjacentHTML('afterbegin', tileFaceSVG(k)); }
   }
 
   /** Create elements for a fresh set of tiles (each hand). */
@@ -341,6 +351,8 @@ export class Table {
       b.style.top = `${y}px`;
       b.classList.toggle('turn', ui.turn === s);
       b.classList.toggle('won', ui.winner === s);
+      b.classList.toggle('mic', (ui.talk?.[s] ?? 0) > 0);
+      b.classList.toggle('speaking', ui.talk?.[s] === 2);
       b.innerHTML = `<div class="av" style="background-image:url(${ui.avatars[s]})"></div>` +
         `<div class="bd"><div class="nm">${ui.names[s]}</div><div class="sc">${pl.score.toLocaleString()}</div></div>` +
         `<div class="wd${g.dealer === s ? ' dealer' : ''}" title="${g.dealer === s ? t('dealer') : ''}">${glyphSVG(winds[g.seatWind(s)])}</div>`;

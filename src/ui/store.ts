@@ -16,6 +16,7 @@ export interface Settings {
   tapTwice: boolean;
   quality: 'high' | 'low';
   autoTable: boolean; // walls rise out of the table at the start of each hand
+  name?: string; // shown to friends in online rooms
 }
 
 export interface Stats {

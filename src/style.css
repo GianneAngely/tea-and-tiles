@@ -594,3 +594,46 @@ body.gl3d.short .badge .wd { position: absolute; top: -6px; right: -8px; width: 
 
 /* hand over: the helper pills step aside for the reveal */
 body.reveal .helper-strip { visibility: hidden; }
+
+/* ---------------------------------------------------------------- play with friends */
+.b-friends { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.b-friends .bi, .lobby .b-mic svg, .lobby .mi svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.panel.friends, .panel.lobby { width: min(440px, 100%); }
+.panel.friends .fld { display: flex; flex-direction: column; gap: 6px; font: 800 13px/1 var(--font-b); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-soft); }
+.panel.friends input { height: 50px; border-radius: 16px; border: 0; padding: 0 16px; background: #fff; color: var(--ink-ui); font: 700 18px/1 var(--font-b); box-shadow: inset 0 0 0 2px var(--line); outline: none; min-width: 0; text-transform: none; letter-spacing: 0; }
+.panel.friends input:focus { box-shadow: inset 0 0 0 2px var(--accent); }
+.panel.friends .in-code { flex: 1; text-transform: uppercase; letter-spacing: .3em; text-align: center; font: 800 22px/1 var(--font-d); }
+.panel.friends .in-code::placeholder { letter-spacing: .04em; font: 700 16px/1 var(--font-b); }
+.panel.friends .btn { width: 100%; }
+.panel.friends .joinrow { display: flex; gap: 10px; }
+.panel.friends .joinrow .btn { width: auto; flex: none; }
+.panel.friends .or { display: flex; align-items: center; gap: 10px; color: var(--ink-soft); font: 700 13px/1 var(--font-b); }
+.panel.friends .or::before, .panel.friends .or::after { content: ''; flex: 1; height: 2px; background: var(--line); border-radius: 2px; }
+.panel.friends .status { min-height: 1.5em; text-align: center; }
+.lobby .codebox { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.lobby .code { display: flex; gap: 6px; }
+.lobby .code b { width: 42px; height: 54px; border-radius: 10px; display: grid; place-items: center; font: 800 28px/1 var(--font-d); color: var(--ink-ui); background: #fffdf7; box-shadow: inset 0 0 0 2px var(--line), inset 0 -4px 0 var(--line); }
+.lobby .ib { background: var(--ink-ui); color: #fff; }
+.lobby .seats { display: flex; flex-direction: column; gap: 8px; }
+.lobby .seat { display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 8px; border-radius: 16px; background: #fff; box-shadow: inset 0 0 0 2px var(--line); transition: box-shadow .2s; }
+.lobby .seat.open { background: transparent; box-shadow: inset 0 0 0 2px var(--line); border: 0; opacity: .8; }
+.lobby .seat .av { width: 40px; height: 40px; border-radius: 50%; background: #f3e8d4 center/cover; flex: none; }
+.lobby .seat.open .av { filter: grayscale(1); opacity: .5; }
+.lobby .seat .nm { flex: 1; min-width: 0; font: 800 16px/1.2 var(--font-b); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lobby .seat .nm small { font-weight: 700; color: var(--ink-soft); }
+.lobby .seat .empty { color: var(--ink-soft); font-weight: 700; }
+.lobby .tag { font: 800 11px/1 var(--font-b); text-transform: uppercase; letter-spacing: .06em; padding: 5px 8px; border-radius: 999px; background: var(--gold); color: #3b2a10; }
+.lobby .tag.soft { background: var(--line); color: var(--ink-soft); }
+.lobby .mi { color: var(--ink-soft); opacity: .6; display: grid; }
+.lobby .mi.on { color: #2f8a5f; opacity: 1; }
+.lobby .seat.speaking { box-shadow: inset 0 0 0 2px #3fae7a, 0 0 0 4px rgba(63,174,122,.25); }
+.lobby .seat.speaking .av { box-shadow: 0 0 0 3px #3fae7a; }
+.lobby .btnrow { display: flex; gap: 10px; justify-content: center; align-items: center; flex-wrap: wrap; }
+.lobby .b-mic { display: inline-flex; align-items: center; gap: 8px; }
+.lobby .b-mic.on { color: #2f8a5f; box-shadow: inset 0 0 0 2px #3fae7a, inset 0 -4px 0 #3fae7a; }
+.lobby .wait { color: var(--ink-soft); font-weight: 700; }
+.hb-mic.on { background: rgba(47,138,95,.85); }
+.badge.mic::after { content: ''; position: absolute; left: 34px; top: -4px; width: 16px; height: 16px; border-radius: 50%; background: #2f8a5f url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round'%3E%3Crect x='9' y='3' width='6' height='11' rx='3'/%3E%3Cpath d='M6 11a6 6 0 0 0 12 0M12 17v4'/%3E%3C/svg%3E") center/11px no-repeat; box-shadow: 0 0 0 2px rgba(0,0,0,.25); }
+.badge.speaking .av { box-shadow: 0 0 0 3px #3fae7a, 0 0 16px 4px rgba(63,174,122,.7); animation: talk .6s ease-in-out infinite alternate; }
+@keyframes talk { to { box-shadow: 0 0 0 4px #5fd39a, 0 0 22px 6px rgba(63,174,122,.85); } }
+@media (prefers-reduced-motion: reduce) { .badge.speaking .av { animation: none; } }

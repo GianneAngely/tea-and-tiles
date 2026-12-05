@@ -18,6 +18,8 @@ import { getLang, setLang, t, type Key } from './ui/i18n';
 import { AWARD_TILE, AWARDS, load, reset, save, todayKey, type AwardId, type Data, type SavedGame } from './ui/store';
 import { STRIP_H, Table, type UIState } from './ui/table';
 import { Table3D, webglAvailable } from './ui/table3d';
+import { cleanCode, Room } from './net/room';
+import { applyView, eventFor, IdMap, resultFor, viewFor, type View } from './net/view';
 import { applyTheme, BACK_SWATCHES, CLOTH_PATTERNS, FACE_SWATCHES, FELT_SWATCHES, PRESETS, SCENES, type Theme } from './ui/theme';
 
 // ---------------------------------------------------------------- state
@@ -32,7 +34,19 @@ const screen = $('#screen');
 const modal = $('#modal');
 
 const AVATARS = ['art/av_you.webp', 'art/av_ollie.webp', 'art/av_suzu.webp', 'art/av_pon.webp'];
-const names = () => [t('you'), t('ai1'), t('ai2'), t('ai3')];
+const botNames = () => [t('you'), t('ai1'), t('ai2'), t('ai3')];
+/** online: one room at a time; names per local seat (0 = me) */
+let room: Room | null = null;
+let onlineSeats: number[] = [0, 1, 2, 3]; // local seat -> real seat
+const names = () => {
+  if (!room) return botNames();
+  return onlineSeats.map((real, i) => {
+    const s = room!.seats[real];
+    if (i === 0) return t('you');
+    if (s?.peer) return esc(s.name);
+    return botNames()[real] + (s?.bot ? ` · ${t('botTag')}` : '');
+  });
+};
 
 const ui: UIState = {
   selected: null, canDiscard: false, glow: new Set(), hintId: null, reveal: false, winner: null, winTileId: null,
@@ -148,6 +162,7 @@ function renderHud() {
   hud.innerHTML = `
     <button class="ib hb-menu" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
     <div class="hb-right">
+      ${room ? `<button class="ib hb-mic${room.mic ? ' on' : ''}" aria-label="${t('mic')}" aria-pressed="${!!room.mic}">${micSVG(!!room.mic)}</button>` : ''}
       <button class="ib hb-full" aria-label="${t('fullscreen')}"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
     </div>
     <div class="helper-strip">
@@ -159,6 +174,8 @@ function renderHud() {
     <div class="actionbar"></div>`;
   $('.hb-menu', hud).onclick = () => { sfx('click'); openPause(); };
   $('.hb-full', hud).onclick = () => toggleFullscreen();
+  const mic = hud.querySelector<HTMLElement>('.hb-mic');
+  if (mic) mic.onclick = () => void toggleMic();
   $('.hb-hint', hud).onclick = () => showHint();
   $('.hb-helper', hud).onclick = () => {
     data.settings.helper = !data.settings.helper;
@@ -238,8 +255,14 @@ function showHint() {
   draw();
 }
 
+function voiceState() {
+  if (!room) { ui.talk = undefined; return; }
+  ui.talk = onlineSeats.map((real) => (room!.speaking.has(real) ? 2 : room!.seats[real]?.mic ? 1 : 0));
+}
+
 function draw() {
   if (!game) return;
+  voiceState();
   table.render(game, ui);
   document.body.classList.toggle('reveal', ui.reveal);
   updateLabels();
@@ -465,7 +488,8 @@ function goalText(gl: DailyGoal) {
   return t(`g_${gl}` as Key);
 }
 
-function newGame(opts: { saved?: SavedGame; daily?: boolean } = {}) {
+function newGame(opts: { saved?: SavedGame; daily?: boolean; online?: boolean } = {}) {
+  if (!opts.online) leaveRoom();
   session++;
   const my = session;
   setPaused(false);
@@ -493,6 +517,13 @@ function newGame(opts: { saved?: SavedGame; daily?: boolean } = {}) {
   const diff = opts.daily ? 'normal' : opts.saved?.difficulty ?? s.difficulty;
   const auto = Q.get('auto');
   const agents: Agent[] = [auto ? aiAgent('hard', my) : humanAgent(my), aiAgent(diff, my), aiAgent(diff, my), aiAgent(diff, my)];
+  if (opts.online && room) {
+    onlineSeats = [0, 1, 2, 3];
+    for (const s of [1, 2, 3]) if (room.seats[s].peer) agents[s] = remoteAgent(s, my, diff);
+    room.started = true;
+    room.lobby();
+    for (const s of [1, 2, 3]) room.send({ t: 'start', rules: game.rules }, s);
+  }
   ui.names = names();
   layout();
   renderHud();
@@ -501,7 +532,13 @@ function newGame(opts: { saved?: SavedGame; daily?: boolean } = {}) {
 
 async function runGame(my: number, agents: Agent[], diff: string) {
   const g = game!;
-  const hook = makeHook(my);
+  const local = makeHook(my);
+  const hook = !room?.host ? local : async (e: GameEvent) => {
+    if (e.t === 'deal') hostIds.shuffle();
+    const reveal = e.t === 'win' || e.t === 'exhausted';
+    for (const s of [1, 2, 3]) if (room?.connected(s)) room.send({ t: 'ev', e: eventFor(e, s, hostIds), v: viewFor(g, s, hostIds, reveal) }, s);
+    await local(e);
+  };
   try {
     while (!g.over) {
       const r = await playHand(g, agents, hook);
@@ -510,14 +547,16 @@ async function runGame(my: number, agents: Agent[], diff: string) {
       if (daily) {
         daily.hands++;
         if (!daily.done && r.winner === 0 && meetsGoal(daily.goal, r)) { daily.done = true; completeDaily(); }
-      } else {
+      } else if (!room) {
         data.saved = g.over ? null : { scores: g.players.map((p) => p.score), dealer: g.dealer, roundWind: g.roundWind, dealerships: g.dealerships, handNo: g.handNo, rules: g.rules, difficulty: diff as SavedGame['difficulty'] };
         persist();
       }
       const last = g.over || (daily && (daily.done || daily.hands >= 4));
+      if (room?.host) for (const s of [1, 2, 3]) room.send({ t: 'result', r: resultFor(r, s, hostIds), last: !!last, sc: [0, 1, 2, 3].map((i) => g.players[(i + s) % 4].score) }, s);
       await showHandResult(r, !!last, my);
       if (last) break;
     }
+    if (room?.host) for (const s of [1, 2, 3]) room.send({ t: 'over' }, s);
     finishGame(diff);
   } catch (e) {
     if (!(e instanceof Abort)) { console.error(e); toTitle(); }
@@ -576,7 +615,7 @@ function finishGame(diff: string) {
   const order = [0, 1, 2, 3].sort((a, b) => g.players[b].score - g.players[a].score);
   if (order[0] === 0) { st.firsts++; award('first'); if (diff === 'hard') award('hard'); }
   if (st.games >= 3) award('games3');
-  if (!daily) data.saved = null;
+  if (!daily && !room) data.saved = null;
   persist();
   showGameOver(order);
 }
@@ -628,8 +667,9 @@ function showGameOver(order: number[]) {
   if (order[0] === 0) confetti();
   const places = order.map((s, i) => `<div class="pl p${i + 1}${s === 0 ? ' me' : ''}"><span class="rk">${t(`place${i + 1}` as Key)}</span><span class="av" style="background-image:url(${AVATARS[s]})"></span><span class="n">${nm[s]}</span><span class="s">${g.players[s].score.toLocaleString()}</span></div>`).join('');
   const dl = daily ? `<p class="sub">${daily.done ? t('dailyDone') : goalText(daily.goal)}</p>` : '';
-  openModal(`<div class="panel gameover"><h2>${t('gameOver')}</h2>${dl}<div class="podium">${places}</div><div class="btnrow"><button class="btn ghost totitle">${t('quit')}</button><button class="btn primary again">${t('playAgain')}</button></div></div>`, false);
-  $('.again', modal).onclick = () => { sfx('click'); newGame(); };
+  openModal(`<div class="panel gameover"><h2>${t('gameOver')}</h2>${dl}<div class="podium">${places}</div><div class="btnrow"><button class="btn ghost totitle">${t('quit')}</button>${room ? '' : `<button class="btn primary again">${t('playAgain')}</button>`}</div></div>`, false);
+  const again = modal.querySelector<HTMLElement>('.again');
+  if (again) again.onclick = () => { sfx('click'); newGame(); };
   $('.totitle', modal).onclick = () => { sfx('back'); toTitle(); };
 }
 
@@ -682,6 +722,7 @@ function openPause() {
 
 // ---------------------------------------------------------------- title
 function toTitle() {
+  leaveRoom();
   session++;
   pendingHuman?.reject(new Abort());
   pendingHuman = null;
@@ -708,6 +749,7 @@ function toTitle() {
       <div class="menu-btns">
         ${data.saved ? `<button class="btn primary b-cont">${t('continue')}</button><button class="btn b-play">${t('newGame')}</button>` : `<button class="btn primary b-play">${t('play')}</button>`}
         <button class="btn b-daily${dailyDone ? ' done' : ''}">${t('daily')}${dailyDone ? ' ✓' : ''}</button>
+        <button class="btn b-friends">${friendsSVG}${t('friends')}</button>
         <div class="row2">
           <button class="btn sm b-how">${t('howTo')}</button>
           <button class="btn sm b-cust">${t('customize')}</button>
@@ -740,6 +782,7 @@ function toTitle() {
       <div class="btnrow"><button class="btn primary go">${t('play')}</button></div></div>`);
     $('.go', modal).onclick = () => { sfx('confirm'); newGame({ daily: true }); };
   };
+  $('.b-friends', screen).onclick = () => { sfx('click'); openFriends(); };
   $('.b-how', screen).onclick = () => { sfx('click'); openHowTo(); };
   $('.b-cust', screen).onclick = () => { sfx('click'); openCustomizer(); };
   $('.b-stats', screen).onclick = () => { sfx('click'); openStats(); };
@@ -960,10 +1003,290 @@ function openCustomizer(back?: () => void) {
   render();
 }
 
+// ---------------------------------------------------------------- online rooms (play with friends)
+const hostIds = new IdMap();
+let askId = 0;
+const asking = new Map<number, { seat: number; done: (a: unknown) => void }>();
+const micSVG = (on: boolean) => `<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4"/>${on ? '' : '<path d="M4 4l16 16"/>'}</svg>`;
+const friendsSVG = `<svg class="bi" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><circle cx="17" cy="9" r="2.6"/><path d="M3 19c.6-3.4 3-5 6-5s5.4 1.6 6 5M14.5 14.6c2.8-.6 5.6.8 6.5 4.4"/></svg>`;
+
+addEventListener('pagehide', () => leaveRoom());
+
+function leaveRoom() {
+  if (!room) return;
+  const r = room;
+  room = null;
+  onlineSeats = [0, 1, 2, 3];
+  for (const w of asking.values()) w.done(null);
+  asking.clear();
+  r.onLeave = () => {};
+  r.close();
+  ui.talk = undefined;
+  ui.names = names();
+}
+
+async function toggleMic() {
+  if (!room) return;
+  try {
+    if (room.mic) room.micOff();
+    else await room.micOn();
+    sfx('click');
+  } catch {
+    toast(`<div><b>${t('micBlocked')}</b></div>`);
+  }
+  if (game) { renderHud(); draw(); } else if (modal.querySelector('.lobby')) openLobby();
+}
+
+/** Host side: a friend's seat. Their answer comes over the data link; if they leave, a bot takes over. */
+function remoteAgent(seat: number, my: number, diff: string): Agent {
+  const bot = aiAgent(diff as Parameters<typeof makeAI>[0], my);
+  const ask = (m: Record<string, unknown>) => new Promise<unknown>((done) => {
+    if (!room?.connected(seat)) { done(null); return; }
+    const id = ++askId;
+    asking.set(id, { seat, done });
+    room.send({ ...m, t: m.t as string, rid: id }, seat);
+  });
+  return {
+    async self(g, p, opts) {
+      await gate(my);
+      const a = (await ask({ t: 'self', o: opts })) as SelfAction | null;
+      await gate(my);
+      if (a?.type === 'discard') {
+        const id = hostIds.back(a.id);
+        if (g.players[p].hand.some((x) => x.id === id)) return { type: 'discard', id };
+      } else if (a?.type === 'tsumo' && opts.tsumo) return a;
+      else if (a?.type === 'kong' && (a.added ? opts.addedKongs : opts.concealedKongs).includes(a.k)) return a;
+      return bot.self(g, p, opts);
+    },
+    async claim(g, p, tile, from, opts) {
+      await gate(my);
+      const c = (await ask({ t: 'claim', tile: { id: hostIds.out(tile.id), k: tile.k }, from: (from - seat + 4) % 4, o: opts })) as ClaimChoice | null;
+      await gate(my);
+      if (c) {
+        if (c.type === 'pass' || (c.type === 'win' && opts.win) || (c.type === 'pung' && opts.pung) || (c.type === 'kong' && opts.kong) || (c.type === 'chow' && c.chow !== undefined && opts.chows.includes(c.chow))) return c;
+      }
+      return bot.claim(g, p, tile, from, opts);
+    },
+  };
+}
+
+function hostMsg(m: { t: string; rid?: number; a?: unknown }, seat: number) {
+  if (m.t !== 'act' || m.rid === undefined) return;
+  const w = asking.get(m.rid);
+  if (w && w.seat === seat) { asking.delete(m.rid); w.done(m.a ?? null); }
+}
+
+/** Title: "Play with friends" — create a room or join one by code. */
+function openFriends(code = '') {
+  leaveRoom();
+  const nm = esc(data.settings.name || '');
+  openModal(`<div class="panel friends"><button class="x" data-close aria-label="${t('close')}">×</button>
+    <h2>${t('friends')}</h2>
+    <p class="sub">${t('friendsSub')}</p>
+    <label class="fld"><span>${t('yourName')}</span><input class="in-name" maxlength="16" autocomplete="nickname" value="${nm}" placeholder="${t('you')}"></label>
+    <button class="btn primary b-create">${t('createRoom')}</button>
+    <div class="or"><span>${t('orJoin')}</span></div>
+    <div class="joinrow"><input class="in-code" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="${t('roomCode')}" aria-label="${t('roomCode')}" value="${esc(code)}"><button class="btn b-join">${t('join')}</button></div>
+    <p class="note status" role="status"></p></div>`);
+  const nameIn = $('.in-name', modal) as HTMLInputElement;
+  const codeIn = $('.in-code', modal) as HTMLInputElement;
+  const status = $('.status', modal);
+  const busy = (v: boolean) => $$('.b-create, .b-join', modal).forEach((b) => ((b as HTMLButtonElement).disabled = v));
+  const myName = () => {
+    const n = nameIn.value.trim().slice(0, 16);
+    data.settings.name = n;
+    persist();
+    return n || (getLang() === 'en' ? 'Guest' : 'Tamu');
+  };
+  codeIn.oninput = () => { codeIn.value = cleanCode(codeIn.value); };
+  $('.b-create', modal).onclick = async () => {
+    sfx('confirm');
+    busy(true);
+    status.textContent = t('connecting');
+    const r = new Room(true);
+    try {
+      await r.create(myName());
+      room = r;
+      wireRoom(r);
+      openLobby();
+    } catch {
+      r.close();
+      busy(false);
+      status.textContent = t('netFail');
+    }
+  };
+  const join = async () => {
+    const c = cleanCode(codeIn.value);
+    if (c.length < 5) { codeIn.focus(); status.textContent = t('codeShort'); return; }
+    sfx('confirm');
+    busy(true);
+    status.textContent = t('connecting');
+    const r = new Room(false);
+    try {
+      room = r;
+      wireRoom(r);
+      await r.join(c, myName());
+      openLobby();
+    } catch (e) {
+      if (room === r) room = null;
+      r.close();
+      busy(false);
+      const why = (e as Error).message;
+      status.textContent = why === 'full' ? t('roomFull') : why === 'started' ? t('roomStarted') : why === 'noroom' ? t('noRoom') : why === 'timeout' ? t('netBlocked') : t('netFail');
+    }
+  };
+  $('.b-join', modal).onclick = join;
+  codeIn.onkeydown = (e) => { if (e.key === 'Enter') void join(); };
+  if (code) codeIn.focus();
+}
+
+function wireRoom(r: Room) {
+  r.onLobby = () => {
+    if (room !== r) return;
+    if (game) { ui.names = names(); draw(); }
+    else if (modal.querySelector('.lobby')) openLobby();
+  };
+  r.onSpeak = () => {
+    if (room !== r) return;
+    if (game) draw();
+    else $$('.lobby .seat', modal).forEach((el) => el.classList.toggle('speaking', r.speaking.has(Number(el.dataset.s))));
+  };
+  r.onError = () => {};
+  if (r.host) {
+    r.onMsg = hostMsg;
+    r.onLeave = (seat) => {
+      for (const [id, w] of asking) if (w.seat === seat) { asking.delete(id); w.done(null); }
+      if (game) toast(`<div><b>${t('leftBot', { name: esc(r.seats[seat].name) })}</b></div>`);
+    };
+  } else {
+    r.onMsg = (m) => {
+      if (m.t === 'start') startGuest(r, m.rules);
+    };
+    r.onLeave = () => {
+      if (room !== r) return;
+      toTitle();
+      toast(`<div><b>${t('hostLeft')}</b></div>`);
+    };
+  }
+}
+
+function shareLink(code: string) {
+  const u = new URL(location.href);
+  u.search = `?room=${code}`;
+  u.hash = '';
+  return u.toString();
+}
+
+async function copyText(s: string) {
+  try { await navigator.clipboard.writeText(s); return true; } catch { /* iframe without clipboard permission */ }
+  const ta = document.createElement('textarea');
+  ta.value = s;
+  ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { /* ignore */ }
+  ta.remove();
+  return ok;
+}
+
+/** Lobby: code + share, four seats, mic, and Start for the host. */
+function openLobby() {
+  const r = room;
+  if (!r) return;
+  const seatRow = (s: number) => {
+    const st = r.seats[s];
+    const me = s === r.me;
+    const who = st?.peer ? `${esc(st.name)}${me ? ` <small>(${t('you')})</small>` : ''}` : `<span class="empty">${t('seatOpen')}</span>`;
+    const tag = s === 0 ? `<span class="tag">${t('roomHost')}</span>` : st?.peer ? '' : `<span class="tag soft">${t('botTag')}</span>`;
+    const mic = st?.peer ? `<span class="mi${st.mic ? ' on' : ''}" title="${st.mic ? t('micOn') : t('micOff')}">${micSVG(st.mic)}</span>` : '';
+    return `<div class="seat${st?.peer ? '' : ' open'}${r.speaking.has(s) ? ' speaking' : ''}" data-s="${s}"><span class="av" style="background-image:url(${AVATARS[s]})"></span><span class="nm">${who}</span>${tag}${mic}</div>`;
+  };
+  const full = r.seats.filter((s) => s.peer).length;
+  openModal(`<div class="panel lobby"><button class="x" data-close aria-label="${t('leave')}">×</button>
+    <h2>${t('room')}</h2>
+    <div class="codebox"><span class="code" aria-label="${t('roomCode')}">${r.code.split('').map((c) => `<b>${c}</b>`).join('')}</span>
+      <button class="ib b-copy" aria-label="${t('copyCode')}" title="${t('copyCode')}"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button>
+      <button class="ib b-share" aria-label="${t('shareLink')}" title="${t('shareLink')}"><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></button></div>
+    <p class="sub">${t('lobbySub')}</p>
+    <div class="seats">${[0, 1, 2, 3].map(seatRow).join('')}</div>
+    <div class="btnrow">
+      <button class="btn b-mic${r.mic ? ' on' : ''}" aria-pressed="${!!r.mic}">${micSVG(!!r.mic)}<span>${r.mic ? t('micOn') : t('micOff')}</span></button>
+      ${r.host ? `<button class="btn primary b-start">${full > 1 ? t('startGame') : t('startBots')}</button>` : `<span class="wait">${t('waitHost')}</span>`}
+    </div></div>`, false);
+  $('[data-close]', modal).onclick = () => { sfx('back'); leaveRoom(); closeModal(); };
+  $('.b-copy', modal).onclick = async () => { sfx('click'); toast(`<div><b>${(await copyText(r.code)) ? t('copied') : r.code}</b></div>`); };
+  $('.b-share', modal).onclick = async () => {
+    sfx('click');
+    const url = shareLink(r.code);
+    const text = t('shareText', { code: r.code });
+    if (navigator.share) { try { await navigator.share({ title: 'Tea & Tiles', text, url }); return; } catch { /* closed or blocked: copy instead */ } }
+    toast(`<div><b>${(await copyText(`${text} ${url}`)) ? t('linkCopied') : esc(url)}</b></div>`);
+  };
+  $('.b-mic', modal).onclick = () => void toggleMic();
+  const st = modal.querySelector<HTMLElement>('.b-start');
+  if (st) st.onclick = () => { sfx('confirm'); newGame({ online: true }); };
+}
+
+/** Guest: mirror the host's table. Events arrive in order; answers go back with the request id. */
+function startGuest(r: Room, rules: Game['rules']) {
+  session++;
+  const my = session;
+  setPaused(false);
+  closeModal();
+  screen.innerHTML = '';
+  screen.className = '';
+  document.body.classList.add('ingame');
+  playMusic('game');
+  handsShown = 0;
+  daily = null;
+  game = new Game(rules, 1);
+  onlineSeats = [0, 1, 2, 3].map((i) => (i + r.me) % 4);
+  ui.names = names();
+  layout();
+  renderHud();
+  const hook = makeHook(my);
+  const agent = Q.get('auto') ? aiAgent('hard', my) : humanAgent(my);
+  const known = new Map<number, number>();
+  let chain = Promise.resolve();
+  const handle = async (m: { t: string; [k: string]: unknown }) => {
+    if (my !== session) return;
+    const g = game!;
+    if (m.t === 'ev') {
+      const e = m.e as GameEvent;
+      if (e.t === 'deal') { known.clear(); if (modal.querySelector('.result')) closeModal(); }
+      const changed = applyView(g, m.v as View, known);
+      if (e.t !== 'deal') for (const [id, k] of changed) table.setKind(id, k);
+      await hook(e);
+    } else if (m.t === 'self') {
+      const a = await agent.self(g, 0, m.o as SelfOptions);
+      r.send({ t: 'act', rid: m.rid, a });
+    } else if (m.t === 'claim') {
+      const tl = m.tile as Tile;
+      const tile = g.lastDiscard?.tile.id === tl.id ? g.lastDiscard.tile : tl;
+      const c = await agent.claim(g, 0, tile, m.from as number, m.o as ClaimOptions);
+      r.send({ t: 'act', rid: m.rid, a: c });
+    } else if (m.t === 'result') {
+      const res = m.r as HandResult;
+      (m.sc as number[]).forEach((v, i) => (g.players[i].score = v));
+      recordHand(res);
+      await showHandResult(res, !!m.last, my);
+    } else if (m.t === 'over') {
+      g.over = true;
+      finishGame('normal');
+    }
+  };
+  r.onMsg = (m) => {
+    chain = chain.then(() => handle(m)).catch((e) => { if (!(e instanceof Abort)) console.error(e); });
+  };
+}
+
 // ---------------------------------------------------------------- dev / test hooks
 declare global { interface Window { __tt: unknown } }
 window.__tt = {
   get game() { return game; },
+  get room() { return room; },
+  openFriends,
   ui, data, table, newGame, toTitle, draw, openSettings, openCustomizer, openHowTo, openStats, openPause, award,
   setSpeed: (v: 'slow' | 'normal' | 'fast') => { data.settings.speed = v; },
   showHandResult: (r: HandResult) => showHandResult(r, false, session),
@@ -990,4 +1313,6 @@ toTitle();
   else if (sc === 'custom') openCustomizer();
   else if (sc === 'howto') openHowTo();
   else if (sc === 'stats') openStats();
+  const rc = Q.get('room');
+  if (rc) openFriends(cleanCode(rc));
 }
