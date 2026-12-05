@@ -24,6 +24,16 @@ const HAND_R = 12.9;
 const MELD_R = 11.0;
 const FELT = 13.6; // half size of the felt
 const RIM = 1.25;
+let safeEl: HTMLDivElement | null = null;
+/** env(safe-area-inset-bottom) in px (home bar on phones), 0 elsewhere. */
+function safeBottom() {
+  if (!safeEl) {
+    safeEl = document.createElement('div');
+    safeEl.style.cssText = 'position:fixed;left:0;bottom:0;width:0;height:env(safe-area-inset-bottom,0px);visibility:hidden;pointer-events:none';
+    document.body.appendChild(safeEl);
+  }
+  return safeEl.offsetHeight;
+}
 
 type Quality = 'high' | 'low';
 
@@ -601,20 +611,23 @@ export class Table3D {
     const cam = this.camera;
     cam.aspect = W / H;
     cam.fov = land ? 32 : 40;
+    cam.clearViewOffset();
     cam.updateProjectionMatrix();
     // hand rig: a strip of standing tiles in front of the camera
     const D = 10;
     const vh = 2 * D * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)), vw = vh * cam.aspect;
     const units = land ? 14 * 1.04 + 0.45 + 0.8 + 6 * 0.84 : 14 * 1.04 + 0.45;
-    const sH = Math.min((vw * 0.94) / units, (vh * (land ? 0.17 : 0.085)) / TL);
+    const sH = Math.min((vw * (land ? 0.94 : 0.97)) / units, (vh * (land ? 0.17 : 0.085)) / TL);
     const pad = Math.max(8, Math.round(Math.min(W, H) * 0.018));
     const pxPerUnit = H / vh;
     const labelSpace = sH * TL * 0.3;
-    const bottom = -vh / 2 + (pad / pxPerUnit) + labelSpace;
+    // phone home bar / rounded corners: keep the hand inside the safe area
+    const safeB = safeBottom();
+    let bottom = -vh / 2 + ((pad + safeB) / pxPerUnit) + labelSpace;
     this.rigInfo = { D, vh, vw, sH, bottom, land };
     this.rig.position.set(0, 0, -D);
     // hand top (portrait: meld row on top of it)
-    const handTop = bottom + sH * TL * (land ? 1.08 : 2.05);
+    let handTop = bottom + sH * TL * (land ? 1.08 : 2.05);
     const rigTopNdc = handTop / (vh / 2);
     // fit the table into the space above the hand
     const elev = THREE.MathUtils.degToRad(land ? 44 : 74);
@@ -665,15 +678,32 @@ export class Table3D {
     cam.position.copy(this.camBase.pos); cam.lookAt(this.camBase.look); cam.updateMatrixWorld(true);
     this.spot.shadow.camera.far = best.d + 30;
 
+    // portrait: the table is width-bound, so lift the hand up under the near rim (helper strip in between) and
+    // split the spare height above and below the whole block, instead of a wide empty band over the hand
+    let shift = 0;
+    if (!land) {
+      const near = [new THREE.Vector3(-FELT - RIM, 0, FELT + RIM), new THREE.Vector3(FELT + RIM, 0, FELT + RIM)];
+      const rimPx = Math.max(...near.map((v) => (1 - v.clone().project(cam).y) / 2 * H));
+      const want = (H / 2 - rimPx - (pad + STRIP_H + pad * 0.7)) / pxPerUnit;
+      if (want > handTop) {
+        const lift = want - handTop;
+        bottom += lift; handTop = want;
+        shift = Math.round((lift * pxPerUnit) / 2);
+        cam.setViewOffset(W, H, 0, -shift, W, H);
+        cam.updateMatrixWorld(true);
+      }
+      this.rigInfo.bottom = bottom;
+    }
+
     // overlay layout for the HUD
     const proj = (v: THREE.Vector3) => { const p = v.clone().project(cam); return [(p.x + 1) / 2 * W, (1 - p.y) / 2 * H] as const; };
     const c = [proj(new THREE.Vector3(-WALL_R, 0, -WALL_R)), proj(new THREE.Vector3(WALL_R, 0, -WALL_R)), proj(new THREE.Vector3(-WALL_R, 0, WALL_R)), proj(new THREE.Vector3(WALL_R, 0, WALL_R))];
-    const stripY = H / 2 - handTop * pxPerUnit - pad * 0.7;
+    const stripY = H / 2 - handTop * pxPerUnit - pad * 0.7 + shift;
     const center = { l: Math.min(...c.map((p) => p[0])), r: Math.max(...c.map((p) => p[0])), t: Math.min(...c.map((p) => p[1])), b: Math.min(Math.max(...c.map((p) => p[1])), stripY - STRIP_H - pad) };
     const HW = sH * TW * pxPerUnit;
     this.L = {
       W, H, land, pad, HW, OW: HW * 0.5, DW: HW * 0.5, MW: HW * 0.8, cx: W / 2, cy: (center.t + center.b) / 2, box: 0,
-      center, handY: H / 2 - (bottom + sH * TL / 2) * pxPerUnit, meldRowY: 0, stripY, sideX: 0, topY: 0, sideMid: 0, sideCols: 6, sideRows: 4, vCols: 6, vRows: 4,
+      center, handY: H / 2 - (bottom + sH * TL / 2) * pxPerUnit + shift, meldRowY: 0, stripY, sideX: 0, topY: 0, sideMid: 0, sideCols: 6, sideRows: 4, vCols: 6, vRows: 4,
     };
     this.root.style.setProperty('--hw', `${HW}px`);
     document.body.classList.toggle('land', land);
