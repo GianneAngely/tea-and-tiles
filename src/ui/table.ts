@@ -356,6 +356,16 @@ export class Table {
     return [L.sideX + L.OW * 2.4, L.cy];
   }
 
+  labelEl(id: number): HTMLElement | null {
+    return this.tiles.get(id)?.querySelector('.lbl') ?? null;
+  }
+  stagger(ids: number[], ms: number) {
+    ids.forEach((id, i) => { const el = this.tiles.get(id); if (el) el.style.transitionDelay = `${i * ms}ms`; });
+    setTimeout(() => ids.forEach((id) => { const el = this.tiles.get(id); if (el) el.style.transitionDelay = ''; }), ids.length * ms + 400);
+  }
+  applyTheme(_t: unknown) {}
+  setQuality(_q: unknown) {}
+
   tileRect(id: number): DOMRect | null {
     return this.tiles.get(id)?.getBoundingClientRect() ?? null;
   }

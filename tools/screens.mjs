@@ -25,7 +25,7 @@ for (const [vn, w, h, dpr] of views) for (const lang of ['en', 'id']) for (const
       const cs = getComputedStyle(el);
       if (el.children.length === 0 && el.textContent.trim() && el.scrollWidth > el.clientWidth + 1 && cs.overflow !== 'visible' && el.clientWidth > 0) bad.push(el.className + ':' + el.textContent.trim().slice(0, 30));
       const r = el.getBoundingClientRect();
-      if (r.width && (r.right > innerWidth + 1 || r.left < -1) && !el.closest('.scroll') && !el.closest('.title-art')) bad.push('OUT ' + el.className + ':' + el.textContent.trim().slice(0, 20));
+      if (r.width && (r.right > innerWidth + 1 || r.left < -1) && !el.closest('.scroll') && !el.closest('.title-art') && !el.closest('.title-glints')) bad.push('OUT ' + el.className + ':' + el.textContent.trim().slice(0, 20));
     }
     return bad.slice(0, 8);
   });

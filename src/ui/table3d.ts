@@ -1,0 +1,897 @@
+// The game table as a real 3D scene (three.js / WebGL): felt with a printed design, wooden rim,
+// lamp light with soft shadows, two-layer tiles, a wall, props and small ambient effects.
+// The DOM overlay (badges, labels, bubbles) is positioned from projected 3D points.
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { TeapotGeometry } from 'three/addons/geometries/TeapotGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import type { Game } from '../engine/game';
+import { glyphSVG } from '../render/tileArt';
+import {
+  ATLAS_COLS, ATLAS_ROWS, backTexture, consoleTexture, feltTexture, glowSprite, glyphAtlas, petalSprite, softDot, weaveNormal, woodTexture,
+} from '../render/tableTex';
+import { t, type Key } from './i18n';
+import type { Theme } from './theme';
+import type { Layout, UIState } from './table';
+
+export const STRIP_H = 40;
+
+// tile size in world units (1 = tile width)
+const TW = 1, TL = 1.34, TT = 0.8;
+const BOX = 2.75; // half size of the centre console
+const WALL_R = 8.9;
+const HAND_R = 12.9;
+const MELD_R = 11.0;
+const FELT = 13.6; // half size of the felt
+const RIM = 1.25;
+
+type Quality = 'high' | 'low';
+
+interface Pose { p: THREE.Vector3; q: THREE.Quaternion; s: number; rig: boolean }
+interface Anim { fp: THREE.Vector3; fq: THREE.Quaternion; fs: number; t0: number; dur: number; lift: number; bounce: boolean }
+interface TileObj {
+  id: number; k: number; idx: number;
+  g: THREE.Group;
+  face: THREE.Mesh; back: THREE.Mesh;
+  halo: THREE.Mesh | null;
+  pose: Pose | null; // target
+  anim: Anim | null;
+  shown: boolean;
+  slot: number;
+  mine: boolean;
+  can: boolean;
+  glow: string | null;
+  label: HTMLElement | null;
+  delay: number;
+}
+
+const Y = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(1, 0, 0);
+const qYaw = (s: number) => new THREE.Quaternion().setFromAxisAngle(Y, (s * Math.PI) / 2);
+const qx = (deg: number) => new THREE.Quaternion().setFromAxisAngle(X, (deg * Math.PI) / 180);
+const easeIO = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2);
+
+/** Seat-local (lateral, height, radial) to world. Lateral grows to the owner's right; radial grows away from the centre. */
+function seatPos(s: number, lx: number, y: number, lr: number) {
+  const a = (s * Math.PI) / 2, c = Math.cos(a), sn = Math.sin(a);
+  return new THREE.Vector3(lx * c + lr * sn, y, -lx * sn + lr * c);
+}
+
+export function webglAvailable() {
+  try {
+    const c = document.createElement('canvas');
+    return !!(c.getContext('webgl2') || c.getContext('webgl'));
+  } catch { return false; }
+}
+
+export class Table3D {
+  root: HTMLElement;
+  L!: Layout;
+  onTileClick: (id: number) => void = () => {};
+  onTileHover: (id: number | null) => void = () => {};
+
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera = new THREE.PerspectiveCamera(34, 1, 0.5, 200);
+  private rig = new THREE.Group();
+  private tiles = new Map<number, TileObj>();
+  private order: TileObj[] = [];
+  private ivoryIM: THREE.InstancedMesh;
+  private backIM: THREE.InstancedMesh;
+  // tiles held in the hand rig near the camera: same look, but they cast no shadow on the table
+  private ivoryRig: THREE.InstancedMesh;
+  private backRig: THREE.InstancedMesh;
+  private ivoryMat: THREE.MeshPhysicalMaterial;
+  private backMat: THREE.MeshPhysicalMaterial;
+  private faceMat: THREE.MeshStandardMaterial;
+  private backDecalMat: THREE.MeshStandardMaterial;
+  private faceGeo: THREE.PlaneGeometry[] = [];
+  private backGeo: THREE.PlaneGeometry;
+  private haloGeo = new THREE.PlaneGeometry(1.55, 1.95);
+  private haloTex: THREE.Texture;
+  private ivoryOff = new THREE.Matrix4().makeTranslation(0, 0.14, 0);
+  private backOff = new THREE.Matrix4().makeTranslation(0, -0.25, 0);
+  private feltMat: THREE.MeshStandardMaterial;
+  private woodMat: THREE.MeshPhysicalMaterial;
+  private consoleCanvas = document.createElement('canvas');
+  private consoleTex: THREE.CanvasTexture;
+  private consoleKey = '';
+  private spot: THREE.SpotLight;
+  private flare: THREE.PointLight;
+  private lanternLight: THREE.PointLight;
+  private marker: THREE.Mesh;
+  private dust: THREE.Points;
+  private steam: THREE.Sprite[] = [];
+  private petals: THREE.InstancedMesh;
+  private petalState: { p: THREE.Vector3; v: THREE.Vector3; r: THREE.Euler; w: THREE.Vector3; life: number }[] = [];
+  private badges: HTMLElement[] = [];
+  private labelLayer: HTMLElement;
+  private ray = new THREE.Raycaster();
+  private hoverId: number | null = null;
+  private camBase = { pos: new THREE.Vector3(0, 30, 20), look: new THREE.Vector3() };
+  private camCur = { pos: new THREE.Vector3(0, 30, 20), look: new THREE.Vector3() };
+  private rigInfo = { D: 10, vh: 1, vw: 1, sH: 1, bottom: 0, land: true };
+  private quality: Quality = 'high';
+  private theme: Theme | null = null;
+  private themeJob = 0;
+  private lastDiscardId: number | null = null;
+  private winAt = -1;
+  private winSeat = 0;
+  private game: Game | null = null;
+  private uiState: UIState | null = null;
+  private tmpM = new THREE.Matrix4();
+  private zero = new THREE.Matrix4().makeScale(0, 0, 0);
+
+  constructor(root: HTMLElement) {
+    this.root = root;
+    root.innerHTML = '';
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    const r = this.renderer;
+    r.outputColorSpace = THREE.SRGBColorSpace;
+    r.toneMapping = THREE.ACESFilmicToneMapping;
+    r.toneMappingExposure = 1.05;
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = THREE.PCFSoftShadowMap;
+    r.domElement.className = 'gl';
+    root.appendChild(r.domElement);
+    this.labelLayer = document.createElement('div');
+    this.labelLayer.className = 'lbls';
+    root.appendChild(this.labelLayer);
+    for (let s = 0; s < 4; s++) {
+      const b = document.createElement('div');
+      b.className = `badge seat${s}`;
+      root.appendChild(b);
+      this.badges.push(b);
+    }
+    document.body.classList.add('gl3d');
+
+    const pm = new THREE.PMREMGenerator(r);
+    this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.32;
+    this.scene.add(this.camera);
+    this.camera.add(this.rig);
+
+    // ---- lights
+    this.scene.add(new THREE.HemisphereLight(0xfff0dc, 0x2a1d18, 0.55));
+    const spot = new THREE.SpotLight(0xffe2b8, 2.6, 0, 0.62, 0.75, 0);
+    spot.position.set(1.5, 24, 6);
+    spot.target.position.set(0, 0, 0.5);
+    spot.castShadow = true;
+    spot.shadow.bias = -0.0006;
+    spot.shadow.normalBias = 0.02;
+    spot.shadow.camera.near = 8; spot.shadow.camera.far = 40;
+    this.scene.add(spot, spot.target);
+    this.spot = spot;
+    const rimL = new THREE.DirectionalLight(0xbfd4ff, 0.35);
+    rimL.position.set(-6, 8, -16);
+    this.scene.add(rimL);
+    const key2 = new THREE.DirectionalLight(0xffe7c4, 0.5);
+    key2.position.set(4, 10, 14);
+    this.scene.add(key2);
+    this.flare = new THREE.PointLight(0xffc870, 0, 16, 1.6);
+    this.flare.position.set(0, 4, 0);
+    this.scene.add(this.flare);
+
+    // ---- table
+    this.feltMat = new THREE.MeshStandardMaterial({ roughness: 0.93, metalness: 0 });
+    const nTex = new THREE.CanvasTexture(weaveNormal());
+    nTex.wrapS = nTex.wrapT = THREE.RepeatWrapping;
+    nTex.repeat.set(60, 60);
+    this.feltMat.normalMap = nTex;
+    this.feltMat.normalScale.set(0.45, 0.45);
+    const felt = new THREE.Mesh(new THREE.PlaneGeometry(FELT * 2, FELT * 2), this.feltMat);
+    felt.rotation.x = -Math.PI / 2;
+    felt.receiveShadow = true;
+    this.scene.add(felt);
+
+    this.woodMat = new THREE.MeshPhysicalMaterial({ roughness: 0.42, clearcoat: 0.7, clearcoatRoughness: 0.28 });
+    const rimGeoA = new RoundedBoxGeometry(FELT * 2 + RIM * 2, 0.6, RIM, 3, 0.18);
+    for (let i = 0; i < 4; i++) {
+      const m = new THREE.Mesh(rimGeoA, this.woodMat);
+      const p = seatPos(i, 0, 0.18, FELT + RIM / 2 - 0.02);
+      m.position.copy(p);
+      m.quaternion.copy(qYaw(i));
+      m.castShadow = true; m.receiveShadow = true;
+      this.scene.add(m);
+    }
+    // darker inner bevel where the felt meets the wood
+    const lipMat = new THREE.MeshStandardMaterial({ color: 0x120c0a, roughness: 0.8 });
+    const lipGeo = new THREE.BoxGeometry(FELT * 2, 0.16, 0.22);
+    for (let i = 0; i < 4; i++) {
+      const m = new THREE.Mesh(lipGeo, lipMat);
+      m.position.copy(seatPos(i, 0, 0.05, FELT - 0.06));
+      m.quaternion.copy(qYaw(i));
+      this.scene.add(m);
+    }
+    const brass = new THREE.MeshPhysicalMaterial({ color: 0xd9ae55, metalness: 1, roughness: 0.32, clearcoat: 0.3 });
+    const capGeo = new RoundedBoxGeometry(RIM + 0.35, 0.7, RIM + 0.35, 3, 0.16);
+    for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const m = new THREE.Mesh(capGeo, brass);
+      m.position.set(sx * (FELT + RIM / 2), 0.25, sz * (FELT + RIM / 2));
+      m.castShadow = true;
+      this.scene.add(m);
+    }
+    const body = new THREE.Mesh(new THREE.BoxGeometry(FELT * 2 + RIM * 2 - 0.3, 3, FELT * 2 + RIM * 2 - 0.3), new THREE.MeshStandardMaterial({ color: 0x1a110d, roughness: 0.8 }));
+    body.position.y = -1.55;
+    this.scene.add(body);
+
+    // centre console
+    this.consoleCanvas.width = this.consoleCanvas.height = 512;
+    this.consoleTex = new THREE.CanvasTexture(this.consoleCanvas);
+    this.consoleTex.colorSpace = THREE.SRGBColorSpace;
+    this.consoleTex.anisotropy = 8;
+    const cons = new THREE.Mesh(new RoundedBoxGeometry(BOX * 2, 0.4, BOX * 2, 3, 0.16), this.woodMat);
+    cons.position.y = 0.2;
+    cons.castShadow = true; cons.receiveShadow = true;
+    this.scene.add(cons);
+    const top = new THREE.Mesh(new THREE.PlaneGeometry(BOX * 2 - 0.3, BOX * 2 - 0.3), new THREE.MeshStandardMaterial({ map: this.consoleTex, roughness: 0.35, metalness: 0.1, transparent: true }));
+    top.rotation.x = -Math.PI / 2;
+    top.position.y = 0.405;
+    this.scene.add(top);
+
+    // ---- tiles (bodies instanced, decals per tile)
+    this.ivoryMat = new THREE.MeshPhysicalMaterial({ roughness: 0.3, clearcoat: 0.55, clearcoatRoughness: 0.22, sheen: 0.2 });
+    this.backMat = new THREE.MeshPhysicalMaterial({ roughness: 0.28, clearcoat: 0.85, clearcoatRoughness: 0.15 });
+    this.ivoryIM = new THREE.InstancedMesh(new RoundedBoxGeometry(TW, 0.52, TL, 4, 0.11), this.ivoryMat, 144);
+    this.backIM = new THREE.InstancedMesh(new RoundedBoxGeometry(TW, 0.3, TL, 4, 0.11), this.backMat, 144);
+    this.ivoryRig = new THREE.InstancedMesh(this.ivoryIM.geometry, this.ivoryMat, 144);
+    this.backRig = new THREE.InstancedMesh(this.backIM.geometry, this.backMat, 144);
+    for (const im of [this.ivoryIM, this.backIM, this.ivoryRig, this.backRig]) {
+      im.castShadow = im === this.ivoryIM || im === this.backIM; im.receiveShadow = true;
+      im.frustumCulled = false;
+      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      for (let i = 0; i < 144; i++) im.setMatrixAt(i, this.zero);
+      this.scene.add(im);
+    }
+    this.faceMat = new THREE.MeshStandardMaterial({ transparent: true, roughness: 0.4, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    this.backDecalMat = new THREE.MeshStandardMaterial({ transparent: true, roughness: 0.35, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    const fw = 0.9, fh = fw * 74 / 60;
+    for (let k = 0; k < 42; k++) {
+      const geo = new THREE.PlaneGeometry(fw, fh);
+      const c = k % ATLAS_COLS, rr = Math.floor(k / ATLAS_COLS);
+      const uv = geo.attributes.uv as THREE.BufferAttribute;
+      for (let i = 0; i < uv.count; i++) {
+        uv.setXY(i, (c + uv.getX(i)) / ATLAS_COLS, 1 - (rr + 1 - uv.getY(i)) / ATLAS_ROWS);
+      }
+      this.faceGeo.push(geo);
+    }
+    this.backGeo = new THREE.PlaneGeometry(0.94, 1.26);
+    this.haloTex = new THREE.CanvasTexture(glowSprite());
+
+    // last-discard marker
+    this.marker = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.42, 4), new THREE.MeshStandardMaterial({ color: 0xf1c24c, emissive: 0x8a5a10, roughness: 0.3, metalness: 0.4 }));
+    this.marker.rotation.x = Math.PI;
+    this.marker.visible = false;
+    this.scene.add(this.marker);
+
+    // ---- props, ambience
+    this.lanternLight = new THREE.PointLight(0xffa850, 0, 9, 1.4);
+    this.buildProps();
+    const dotTex = new THREE.CanvasTexture(softDot());
+    const n = 140, pos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { pos[i * 3] = (Math.random() - 0.5) * 26; pos[i * 3 + 1] = Math.random() * 9 + 0.5; pos[i * 3 + 2] = (Math.random() - 0.5) * 26; }
+    const dg = new THREE.BufferGeometry();
+    dg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.dust = new THREE.Points(dg, new THREE.PointsMaterial({ size: 0.09, map: dotTex, color: 0xffe0a8, transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending }));
+    this.scene.add(this.dust);
+    const stMat = new THREE.SpriteMaterial({ map: dotTex, color: 0xffffff, transparent: true, opacity: 0, depthWrite: false });
+    for (let i = 0; i < 10; i++) { const sp = new THREE.Sprite(stMat.clone()); this.steam.push(sp); this.scene.add(sp); }
+    const petalMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(petalSprite()), transparent: true, side: THREE.DoubleSide, depthWrite: false });
+    this.petals = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.32, 0.32), petalMat, 90);
+    this.petals.frustumCulled = false;
+    const pc = [0xffb7c5, 0xffd36e, 0xfff3e0, 0xff8fa8];
+    for (let i = 0; i < 90; i++) { this.petals.setMatrixAt(i, this.zero); this.petals.setColorAt(i, new THREE.Color(pc[i % 4])); }
+    this.scene.add(this.petals);
+
+    // ---- input
+    const cv = r.domElement;
+    cv.addEventListener('pointermove', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      const id = this.pick(e);
+      cv.style.cursor = id !== null && this.tiles.get(id)?.can ? 'pointer' : '';
+      if (id !== this.hoverId) { this.hoverId = id; this.onTileHover(id); }
+    });
+    cv.addEventListener('pointerleave', () => { this.hoverId = null; this.onTileHover(null); });
+    cv.addEventListener('click', (e) => { const id = this.pick(e); if (id !== null) this.onTileClick(id); });
+
+    this.setQuality('high');
+    const loop = (now: number) => { this.frame(now / 1000); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  }
+
+  // ------------------------------------------------------------ props
+  private buildProps() {
+    const s = this.scene;
+    const ceramic = new THREE.MeshPhysicalMaterial({ color: 0xe9efe6, roughness: 0.18, clearcoat: 1, clearcoatRoughness: 0.08 });
+    const celadon = new THREE.MeshPhysicalMaterial({ color: 0x8fb8a3, roughness: 0.22, clearcoat: 1, clearcoatRoughness: 0.1 });
+    const shadowed = (m: THREE.Object3D) => { m.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } }); return m; };
+    // teapot + cups, far right corner
+    const pot = new THREE.Mesh(new TeapotGeometry(0.62, 8), celadon);
+    pot.position.set(11.6, 0.62 * 0.78, -11.9);
+    pot.rotation.y = -2.4;
+    s.add(shadowed(pot));
+    const cupGeo = new THREE.LatheGeometry([[0, 0], [0.32, 0], [0.36, 0.06], [0.44, 0.5], [0.47, 0.62], [0.43, 0.62], [0.4, 0.5], [0.3, 0.1], [0, 0.1]].map(([x, y]) => new THREE.Vector2(x, y)), 28);
+    for (const [x, z] of [[10.2, -12.6], [12.4, -10.4]]) {
+      const cup = new THREE.Mesh(cupGeo, ceramic);
+      cup.position.set(x, 0, z);
+      s.add(shadowed(cup));
+      const tea = new THREE.Mesh(new THREE.CircleGeometry(0.41, 24), new THREE.MeshStandardMaterial({ color: 0x9a6a1f, roughness: 0.15 }));
+      tea.rotation.x = -Math.PI / 2; tea.position.set(x, 0.5, z);
+      s.add(tea);
+    }
+    // snack plate with mochi, near right corner
+    const plate = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 0.8, 0.12, 40), ceramic);
+    plate.position.set(11.9, 0.06, 11.4);
+    s.add(shadowed(plate));
+    const mochiCols = [0xf6c9d3, 0xf7f2e6, 0xb7d59b];
+    for (let i = 0; i < 3; i++) {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(0.34, 24, 16), new THREE.MeshPhysicalMaterial({ color: mochiCols[i], roughness: 0.55, sheen: 0.6 }));
+      m.scale.y = 0.72;
+      const a = i * 2.1;
+      m.position.set(11.9 + Math.cos(a) * 0.42, 0.33, 11.4 + Math.sin(a) * 0.42);
+      s.add(shadowed(m));
+    }
+    // small plant, near left corner
+    const potM = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.45, 0.9, 28), new THREE.MeshPhysicalMaterial({ color: 0xc4673f, roughness: 0.6 }));
+    potM.position.set(-11.9, 0.45, 11.5);
+    s.add(shadowed(potM));
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x4f8a4a, roughness: 0.55 });
+    for (let i = 0; i < 9; i++) {
+      const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), leafMat);
+      const a = i * 0.7;
+      leaf.scale.set(0.55, 1.6, 0.28);
+      leaf.position.set(-11.9 + Math.cos(a) * 0.32, 1.25 + (i % 3) * 0.2, 11.5 + Math.sin(a) * 0.32);
+      leaf.rotation.set(Math.sin(a) * 0.6, a, Math.cos(a) * 0.6);
+      s.add(shadowed(leaf));
+    }
+    // lantern, far left corner
+    const lan = new THREE.Group();
+    const paper = new THREE.Mesh(new THREE.SphereGeometry(0.75, 28, 18), new THREE.MeshStandardMaterial({ color: 0xe0603a, emissive: 0xff7a38, emissiveIntensity: 0.9, roughness: 0.7 }));
+    paper.scale.y = 1.15;
+    paper.position.y = 1.3;
+    const capMat = new THREE.MeshStandardMaterial({ color: 0x2a1a12, roughness: 0.5 });
+    const cap1 = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.4, 0.18, 20), capMat); cap1.position.y = 2.18;
+    const cap2 = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.36, 0.18, 20), capMat); cap2.position.y = 0.42;
+    const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.55, 0.34, 24), capMat); stand.position.y = 0.17;
+    lan.add(paper, cap1, cap2, stand);
+    lan.position.set(-11.8, 0, -11.8);
+    s.add(shadowed(lan));
+    this.lanternLight.position.set(-11.8, 1.4, -11.8);
+    s.add(this.lanternLight);
+  }
+
+  // ------------------------------------------------------------ theme / quality
+  setQuality(q: Quality) {
+    this.quality = q;
+    const dpr = Math.min(window.devicePixelRatio || 1, q === 'high' ? 2 : 1.25);
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.shadowMap.type = q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    const sz = q === 'high' ? 2048 : 1024;
+    this.spot.shadow.mapSize.set(sz, sz);
+    this.spot.shadow.map?.dispose();
+    this.spot.shadow.map = null as unknown as THREE.WebGLRenderTarget;
+    this.dust.visible = q === 'high';
+    if (this.theme) this.applyTheme(this.theme);
+  }
+
+  applyTheme(th: Theme) {
+    this.theme = th;
+    const job = ++this.themeJob;
+    this.ivoryMat.color.set(th.face);
+    this.backMat.color.set(th.back);
+    const fs = this.quality === 'high' ? 2048 : 1024;
+    const ft = new THREE.CanvasTexture(feltTexture(th, fs));
+    ft.colorSpace = THREE.SRGBColorSpace;
+    ft.anisotropy = 8;
+    this.feltMat.map?.dispose();
+    this.feltMat.map = ft;
+    this.feltMat.needsUpdate = true;
+    const wt = new THREE.CanvasTexture(woodTexture(th.wood));
+    wt.colorSpace = THREE.SRGBColorSpace;
+    wt.wrapS = wt.wrapT = THREE.RepeatWrapping;
+    this.woodMat.map?.dispose();
+    this.woodMat.map = wt;
+    this.woodMat.color.set(0xffffff);
+    this.woodMat.needsUpdate = true;
+    this.consoleKey = '';
+    void Promise.all([glyphAtlas(th), backTexture(th)]).then(([a, b]) => {
+      if (job !== this.themeJob) return;
+      const at = new THREE.CanvasTexture(a);
+      at.colorSpace = THREE.SRGBColorSpace; at.anisotropy = 8;
+      this.faceMat.map?.dispose(); this.faceMat.map = at; this.faceMat.needsUpdate = true;
+      const bt = new THREE.CanvasTexture(b);
+      bt.colorSpace = THREE.SRGBColorSpace;
+      this.backDecalMat.map?.dispose(); this.backDecalMat.map = bt; this.backDecalMat.needsUpdate = true;
+    });
+  }
+
+  /** Felt as an image (customizer preview). */
+  feltPreview(th: Theme, size = 512) {
+    return feltTexture(th, size).toDataURL('image/jpeg', 0.85);
+  }
+
+  // ------------------------------------------------------------ tiles
+  reset(ids: { id: number; k: number }[]) {
+    for (const o of this.tiles.values()) { o.g.removeFromParent(); o.label?.remove(); }
+    this.tiles.clear();
+    this.order = [];
+    this.marker.visible = false;
+    this.winAt = -1;
+    ids.forEach(({ id, k }, i) => {
+      const g = new THREE.Group();
+      const face = new THREE.Mesh(this.faceGeo[k], this.faceMat);
+      face.rotation.x = -Math.PI / 2;
+      face.position.y = TT / 2 + 0.004;
+      const back = new THREE.Mesh(this.backGeo, this.backDecalMat);
+      back.rotation.x = Math.PI / 2;
+      back.position.y = -TT / 2 - 0.004;
+      g.add(face, back);
+      this.scene.add(g);
+      const o: TileObj = { id, k, idx: i, g, face, back, halo: null, pose: null, anim: null, shown: true, slot: i, mine: false, can: false, glow: null, label: null, delay: 0 };
+      const p = this.wallPose(i);
+      g.position.copy(p.p); g.quaternion.copy(p.q);
+      o.pose = p;
+      this.tiles.set(id, o);
+      this.order.push(o);
+    });
+    for (let i = ids.length; i < 144; i++) for (const im of [this.ivoryIM, this.backIM, this.ivoryRig, this.backRig]) im.setMatrixAt(i, this.zero);
+  }
+
+  /** Delay the next move of these tiles (deal). */
+  stagger(ids: number[], ms: number) {
+    ids.forEach((id, i) => { const o = this.tiles.get(id); if (o) o.delay = (i * ms) / 1000; });
+  }
+
+  labelEl(id: number): HTMLElement | null {
+    const o = this.tiles.get(id);
+    if (!o) return null;
+    if (!o.label) {
+      o.label = document.createElement('span');
+      o.label.className = 'tl';
+      this.labelLayer.appendChild(o.label);
+    }
+    return o.label;
+  }
+
+  private wallPose(slot: number): Pose {
+    const stack = Math.floor(slot / 2), layer = slot % 2 === 0 ? 1 : 0;
+    const side = Math.floor(stack / 18) % 4, j = stack % 18;
+    const lx = (j - 8.5) * 1.02 - 0.9;
+    // face down, long side across the wall
+    const q = qYaw(side).multiply(qx(180));
+    return { p: seatPos(side, lx, TT / 2 + layer * TT, WALL_R), q, s: 1, rig: false };
+  }
+
+  private flat(s: number, lx: number, lr: number, up: boolean, scale = 1, y = 0): Pose {
+    const q = qYaw(s);
+    if (!up) q.multiply(qx(180));
+    return { p: seatPos(s, lx, (TT / 2) * scale + y, lr), q, s: scale, rig: false };
+  }
+
+  private standing(s: number, lx: number, lr: number): Pose {
+    return { p: seatPos(s, lx, TL / 2, lr), q: qYaw(s).multiply(qx(90)), s: 1, rig: false };
+  }
+
+  resize(W: number, H: number) {
+    this.renderer.setSize(W, H, false);
+    this.renderer.domElement.style.width = `${W}px`;
+    this.renderer.domElement.style.height = `${H}px`;
+    const land = W / H > 1.12;
+    const cam = this.camera;
+    cam.aspect = W / H;
+    cam.fov = land ? 32 : 40;
+    cam.updateProjectionMatrix();
+    // hand rig: a strip of standing tiles in front of the camera
+    const D = 10;
+    const vh = 2 * D * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)), vw = vh * cam.aspect;
+    const units = land ? 14 * 1.04 + 0.45 + 0.8 + 6 * 0.84 : 14 * 1.04 + 0.45;
+    const sH = Math.min((vw * 0.94) / units, (vh * (land ? 0.17 : 0.085)) / TL);
+    const pad = Math.max(8, Math.round(Math.min(W, H) * 0.018));
+    const pxPerUnit = H / vh;
+    const labelSpace = sH * TL * 0.3;
+    const bottom = -vh / 2 + (pad / pxPerUnit) + labelSpace;
+    this.rigInfo = { D, vh, vw, sH, bottom, land };
+    this.rig.position.set(0, 0, -D);
+    // hand top (portrait: meld row on top of it)
+    const handTop = bottom + sH * TL * (land ? 1.08 : 2.05);
+    const rigTopNdc = handTop / (vh / 2);
+    // fit the table into the space above the hand
+    const elev = THREE.MathUtils.degToRad(land ? 44 : 74);
+    // portrait: the near edge of the table may run under the hand; only far/side hands and my pond must show
+    const pts = !land ? [
+      new THREE.Vector3(-7.5, TL, -HAND_R - 0.5), new THREE.Vector3(7.5, TL, -HAND_R - 0.5), new THREE.Vector3(0, 0, -HAND_R - 0.6),
+      new THREE.Vector3(HAND_R + 0.4, TL, -7.5), new THREE.Vector3(HAND_R + 0.4, 0, 3), new THREE.Vector3(-HAND_R - 0.4, TL, -7.5), new THREE.Vector3(-HAND_R - 0.4, 0, 3),
+      new THREE.Vector3(-3, 0, BOX + 5.6), new THREE.Vector3(3, 0, BOX + 5.6),
+    ] : [
+      new THREE.Vector3(-8, TL, -HAND_R - 0.5), new THREE.Vector3(8, TL, -HAND_R - 0.5), new THREE.Vector3(0, 0, -HAND_R - 0.6),
+      new THREE.Vector3(HAND_R + 0.5, TL, -8), new THREE.Vector3(HAND_R + 0.5, TL, 8), new THREE.Vector3(-HAND_R - 0.5, TL, -8), new THREE.Vector3(-HAND_R - 0.5, TL, 8),
+      new THREE.Vector3(-WALL_R, 0, WALL_R + 0.9), new THREE.Vector3(WALL_R, 0, WALL_R + 0.9),
+    ];
+    const topLim = land ? 0.9 : 0.84;
+    const fits = (tz: number, d: number) => {
+      const look = new THREE.Vector3(0, 0, tz);
+      cam.position.set(0, Math.sin(elev) * d, tz + Math.cos(elev) * d);
+      cam.lookAt(look);
+      cam.updateMatrixWorld(true);
+      for (const p of pts) {
+        const v = p.clone().project(cam);
+        if (Math.abs(v.x) > 0.97 || v.y > topLim || v.y < rigTopNdc + 0.03) return false;
+      }
+      return true;
+    };
+    let best = { tz: 0, d: 200 };
+    for (let tz = -2; tz <= 6; tz += 0.25) {
+      let lo = 10, hi = 200;
+      if (!fits(tz, hi)) continue;
+      for (let i = 0; i < 26; i++) { const m = (lo + hi) / 2; if (fits(tz, m)) hi = m; else lo = m; }
+      if (hi < best.d) best = { tz, d: hi };
+    }
+    // with that distance, centre the table between the top bar and the hand
+    {
+      const d = best.d * 1.02;
+      let bestM = -1;
+      for (let tz = -4; tz <= 8; tz += 0.05) {
+        if (!fits(tz, d)) continue;
+        let top = -9, bot = 9;
+        for (const p of pts) { const v = p.clone().project(cam); top = Math.max(top, v.y); bot = Math.min(bot, v.y); }
+        const m = Math.min(topLim - top, bot - rigTopNdc);
+        if (m > bestM) { bestM = m; best = { tz, d }; }
+      }
+    }
+    this.camBase.look.set(0, 0, best.tz);
+    this.camBase.pos.set(0, Math.sin(elev) * best.d, best.tz + Math.cos(elev) * best.d);
+    this.camCur.pos.copy(this.camBase.pos); this.camCur.look.copy(this.camBase.look);
+    cam.position.copy(this.camBase.pos); cam.lookAt(this.camBase.look); cam.updateMatrixWorld(true);
+    this.spot.shadow.camera.far = best.d + 30;
+
+    // overlay layout for the HUD
+    const proj = (v: THREE.Vector3) => { const p = v.clone().project(cam); return [(p.x + 1) / 2 * W, (1 - p.y) / 2 * H] as const; };
+    const c = [proj(new THREE.Vector3(-WALL_R, 0, -WALL_R)), proj(new THREE.Vector3(WALL_R, 0, -WALL_R)), proj(new THREE.Vector3(-WALL_R, 0, WALL_R)), proj(new THREE.Vector3(WALL_R, 0, WALL_R))];
+    const stripY = H / 2 - handTop * pxPerUnit - pad * 0.7;
+    const center = { l: Math.min(...c.map((p) => p[0])), r: Math.max(...c.map((p) => p[0])), t: Math.min(...c.map((p) => p[1])), b: Math.min(Math.max(...c.map((p) => p[1])), stripY - STRIP_H - pad) };
+    const HW = sH * TW * pxPerUnit;
+    this.L = {
+      W, H, land, pad, HW, OW: HW * 0.5, DW: HW * 0.5, MW: HW * 0.8, cx: W / 2, cy: (center.t + center.b) / 2, box: 0,
+      center, handY: H / 2 - (bottom + sH * TL / 2) * pxPerUnit, meldRowY: 0, stripY, sideX: 0, topY: 0, sideMid: 0, sideCols: 6, sideRows: 4, vCols: 6, vRows: 4,
+    };
+    this.root.style.setProperty('--hw', `${HW}px`);
+    document.body.classList.toggle('land', land);
+    document.body.classList.toggle('port', !land);
+    document.body.classList.toggle('short', land && H < 500);
+    if (this.game && this.uiState) this.render(this.game, this.uiState);
+  }
+
+  render(g: Game, ui: UIState) {
+    this.game = g; this.uiState = ui;
+    const seen = new Set<number>();
+    const set = (id: number, pose: Pose, o2: Partial<Pick<TileObj, 'mine' | 'can' | 'glow'>> = {}) => {
+      const o = this.tiles.get(id);
+      if (!o) return;
+      seen.add(id);
+      o.mine = !!o2.mine; o.can = !!o2.can; o.glow = o2.glow ?? null;
+      this.target(o, pose);
+    };
+    const R = this.rigInfo;
+    const rigQ = qx(76);
+    const rigPose = (x: number, yBottom: number, sc: number): Pose => ({ p: new THREE.Vector3(x, yBottom + (TL / 2) * sc, 0), q: rigQ.clone(), s: sc, rig: true });
+    const glowOf = (id: number) => (ui.winTileId === id ? 'win' : ui.hintId === id ? 'hint' : ui.glow.has(id) ? 'glow' : null);
+
+    for (let s = 0; s < 4; s++) {
+      const pl = g.players[s];
+      const human = s === 0;
+      const drawn = pl.lastDraw && pl.hand.length % 3 === 2 ? pl.lastDraw.id : null;
+      const hand = pl.hand.filter((x) => x.id !== drawn);
+      const order = drawn !== null ? [...hand, pl.lastDraw!] : hand;
+      if (human) {
+        const sc = R.sH, step = 1.04 * sc, gap = 0.45 * sc;
+        const ms = sc * 0.8, mstep = 1.0 * ms;
+        const meldN = pl.melds.reduce((a, m) => a + m.tiles.length, 0);
+        const meldW = meldN * mstep + pl.melds.length * 0.2 * ms;
+        const handW = order.length * step + (drawn !== null ? gap : 0);
+        const total = R.land && meldN ? handW + 0.8 * sc + meldW : handW;
+        let x = -total / 2;
+        order.forEach((tl, i) => {
+          if (drawn !== null && i === order.length - 1) x += gap;
+          let yb = R.bottom;
+          if (ui.selected === tl.id) yb += TL * sc * 0.2;
+          if (ui.winner === 0 && ui.reveal) yb += TL * sc * 0.08;
+          set(tl.id, rigPose(x + step / 2, yb, sc), { mine: true, can: ui.canDiscard, glow: glowOf(tl.id) });
+          x += step;
+        });
+        // own melds: same row on the right (landscape) or a row above, right aligned (portrait)
+        let mx = R.land ? -total / 2 + handW + 0.8 * sc : R.vw * 0.47 - meldW;
+        const my = R.land ? R.bottom : R.bottom + TL * sc * 1.12;
+        for (const m of pl.melds) {
+          m.tiles.forEach((tl, i) => {
+            const down = m.concealed && (i === 0 || i === 3);
+            const p = rigPose(mx + mstep / 2, my, ms);
+            if (down) p.q = qx(-104); // back towards the camera
+            set(tl.id, p, { glow: ui.glow.has(tl.id) ? 'glow' : null });
+            mx += mstep;
+          });
+          mx += 0.2 * ms;
+        }
+        pl.flowers.forEach((f, i) => set(f.id, this.flat(0, -9.6 + i * 0.8, MELD_R, true, 0.75)));
+      } else {
+        const step = 1.03;
+        let x = -((order.length - 1) * step) / 2 - (drawn !== null ? 0.2 : 0);
+        order.forEach((tl, i) => {
+          if (drawn !== null && i === order.length - 1) x += 0.4;
+          const pose = ui.reveal ? this.flat(s, x, HAND_R, true, 1, ui.winner === s ? 0.05 : 0) : this.standing(s, x, HAND_R);
+          set(tl.id, pose, { glow: glowOf(tl.id) });
+          x += step;
+        });
+        let mx = 9.6;
+        for (let mi = pl.melds.length - 1; mi >= 0; mi--) {
+          const m = pl.melds[mi];
+          for (let i = m.tiles.length - 1; i >= 0; i--) {
+            const tl = m.tiles[i];
+            const down = m.concealed && (i === 0 || i === 3);
+            set(tl.id, this.flat(s, mx - 0.5, MELD_R, !down), { glow: ui.glow.has(tl.id) ? 'glow' : null });
+            mx -= 1.0;
+          }
+          mx -= 0.25;
+        }
+        pl.flowers.forEach((f, i) => set(f.id, this.flat(s, -9.6 + i * 0.8, MELD_R, true, 0.75)));
+      }
+      // pond
+      const ps = 0.9, cols = 6;
+      pl.discards.forEach((tl, i) => {
+        const r = Math.floor(i / cols), c = i % cols;
+        const over = r > 3;
+        const row = over ? r - 4 : r;
+        const lx = (c - (cols - 1) / 2) * 0.94 + (over ? 0.25 : 0);
+        const lr = BOX + 0.15 + (TL * ps) / 2 + row * 1.25 + (over ? 0.2 : 0);
+        set(tl.id, this.flat(s, lx, lr, true, ps, over ? TT * ps : 0), { glow: glowOf(tl.id) });
+      });
+    }
+    // everything else stays in the wall
+    for (const o of this.order) if (!seen.has(o.id)) { o.mine = o.can = false; o.glow = null; this.target(o, this.wallPose(o.slot)); }
+    // hide wall tiles already drawn: any tile with no place is in g.wall, so nothing to hide
+    this.lastDiscardId = g.lastDiscard?.tile.id ?? null;
+    if (ui.winner !== null && ui.reveal && this.winAt < 0) this.celebrate(ui.winner);
+    if (!ui.reveal) this.winAt = -1;
+    this.updateConsole(g, ui);
+    this.renderBadges(g, ui);
+  }
+
+  private target(o: TileObj, pose: Pose) {
+    const cur = o.pose;
+    if (cur && cur.rig === pose.rig && cur.p.distanceToSquared(pose.p) < 1e-6 && cur.q.angleTo(pose.q) < 1e-3 && Math.abs(cur.s - pose.s) < 1e-4) return;
+    // reparent between the world and the camera rig, keeping the world transform
+    const parent = pose.rig ? this.rig : this.scene;
+    if (o.g.parent !== parent) parent.attach(o.g);
+    const dist = cur ? o.g.position.distanceTo(pose.p) : 0;
+    const far = !cur || cur.rig !== pose.rig || dist > 1.5;
+    o.anim = {
+      fp: o.g.position.clone(), fq: o.g.quaternion.clone(), fs: o.g.scale.x,
+      t0: performance.now() / 1000 + o.delay,
+      dur: far ? 0.42 : 0.16,
+      lift: far ? Math.min(2.4, 0.5 + dist * 0.08) * (pose.rig ? 0.1 : 1) : 0,
+      bounce: far && !pose.rig,
+    };
+    o.delay = 0;
+    o.pose = pose;
+  }
+
+  // ------------------------------------------------------------ console + badges
+  private updateConsole(g: Game, ui: UIState) {
+    const windKey = (['windE', 'windS', 'windW', 'windN'] as Key[]);
+    const o = {
+      round: '', roundLabel: t('roundOf', { w: t(windKey[g.roundWind]) }), left: g.wall.length, leftLabel: t('wallLeft', { n: '' }).trim(),
+      seatWinds: [0, 1, 2, 3].map((s) => g.seatWind(s)), turn: ui.turn, dealer: g.dealer, wood: this.theme?.wood ?? '#000',
+    };
+    const key = JSON.stringify(o);
+    if (key === this.consoleKey) return;
+    this.consoleKey = key;
+    consoleTexture(this.consoleCanvas, o);
+    this.consoleTex.needsUpdate = true;
+  }
+
+  private anchor(s: number): [number, number] {
+    const L = this.L;
+    // far seats sit just beyond the far rim so they never cover the far hands or the props
+    const v = (s === 2 || s === 3 ? seatPos(s, -11.6, 0.5, 12.6).setZ(-FELT - RIM - 2.2) : seatPos(s, -11.6, 0.5, 12.6)).project(this.camera);
+    let x = (v.x + 1) / 2 * L.W, y = (1 - v.y) / 2 * L.H;
+    const short = L.land && L.H < 500;
+    const mw = L.land && !short ? 92 : 30, mh = L.land && !short ? 34 : 40;
+    x = Math.max(L.pad + mw, Math.min(L.W - L.pad - mw, x));
+    y = Math.max(L.pad + mh + (L.land ? 0 : 52), Math.min(L.stripY - STRIP_H - L.pad - mh, y));
+    return [x, y];
+  }
+
+  private renderBadges(g: Game, ui: UIState) {
+    const winds = '東南西北';
+    for (let s = 0; s < 4; s++) {
+      const b = this.badges[s];
+      const [x, y] = this.anchor(s);
+      const pl = g.players[s];
+      b.style.left = `${x}px`;
+      b.style.top = `${y}px`;
+      b.classList.toggle('turn', ui.turn === s);
+      b.classList.toggle('won', ui.winner === s);
+      b.innerHTML = `<div class="av" style="background-image:url(${ui.avatars[s]})"></div>` +
+        `<div class="bd"><div class="nm">${ui.names[s]}</div><div class="sc">${pl.score.toLocaleString()}</div></div>` +
+        `<div class="wd${g.dealer === s ? ' dealer' : ''}" title="${g.dealer === s ? t('dealer') : ''}">${glyphSVG(winds[g.seatWind(s)])}</div>`;
+    }
+  }
+
+  /** Screen centre of a tile (tests). */
+  screenOf(id: number): [number, number] | null {
+    const o = this.tiles.get(id);
+    if (!o) return null;
+    const v = new THREE.Vector3().setFromMatrixPosition(o.g.matrixWorld).project(this.camera);
+    return [(v.x + 1) / 2 * this.L.W, (1 - v.y) / 2 * this.L.H];
+  }
+
+  /** Screen point of a seat (for call bubbles). */
+  seatPoint(s: number): [number, number] {
+    const L = this.L;
+    if (s === 0) return [L.W / 2, L.stripY - STRIP_H - 30];
+    const v = seatPos(s, 0, 2.6, HAND_R - 1.5).project(this.camera);
+    return [Math.max(80, Math.min(L.W - 80, (v.x + 1) / 2 * L.W)), Math.max(60, (1 - v.y) / 2 * L.H)];
+  }
+
+  // ------------------------------------------------------------ effects
+  private celebrate(seat: number) {
+    this.winAt = performance.now() / 1000;
+    this.winSeat = seat;
+    const c = seat === 0 ? new THREE.Vector3(0, 2, 8) : seatPos(seat, 0, 1.5, HAND_R - 1);
+    this.flare.position.copy(c).setY(4);
+    // half burst up from the winner, half drifting down over the whole table
+    for (let i = 0; i < 90; i++) {
+      const a = Math.random() * Math.PI * 2, sp = 2 + Math.random() * 4;
+      const rain = i % 2 === 1;
+      this.petalState[i] = {
+        p: rain ? new THREE.Vector3((Math.random() - 0.5) * 20, 7 + Math.random() * 5, (Math.random() - 0.5) * 18 + 2)
+          : c.clone().add(new THREE.Vector3((Math.random() - 0.5) * 3, 1 + Math.random(), (Math.random() - 0.5) * 3)),
+        v: rain ? new THREE.Vector3(0, -1, 0) : new THREE.Vector3(Math.cos(a) * sp * 0.6, 4 + Math.random() * 3, Math.sin(a) * sp * 0.6),
+        r: new THREE.Euler(Math.random() * 6, Math.random() * 6, Math.random() * 6),
+        w: new THREE.Vector3(Math.random() * 6 - 3, Math.random() * 6 - 3, Math.random() * 6 - 3),
+        life: 3 + Math.random() * 1.5,
+      };
+    }
+  }
+
+  private pick(e: PointerEvent | MouseEvent): number | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const v = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    this.ray.setFromCamera(v, this.camera);
+    const ims = [this.ivoryIM, this.backIM, this.ivoryRig, this.backRig];
+    ims.forEach((im) => im.computeBoundingSphere());
+    const hits = this.ray.intersectObjects(ims, false);
+    for (const h of hits) {
+      const o = this.order[h.instanceId ?? -1];
+      if (o && o.mine) return o.id;
+    }
+    return null;
+  }
+
+  // ------------------------------------------------------------ per frame
+  private frame(now: number) {
+    if (!document.body.classList.contains('ingame')) return;
+    const cam = this.camera;
+    // gentle camera sway, and a small lean toward the winner
+    const sway = Math.sin(now * 0.23) * 0.18;
+    const wt = this.winAt > 0 ? Math.min(1, (now - this.winAt) / 1.2) : 0;
+    const toward = this.winAt > 0 ? (this.winSeat === 0 ? new THREE.Vector3(0, 0, 2) : seatPos(this.winSeat, 0, 0, 3)) : new THREE.Vector3();
+    const wantPos = this.camBase.pos.clone().add(new THREE.Vector3(sway, Math.sin(now * 0.17) * 0.08, 0)).addScaledVector(toward, 0.35 * wt);
+    const wantLook = this.camBase.look.clone().addScaledVector(toward, 0.25 * wt);
+    this.camCur.pos.lerp(wantPos, 0.06);
+    this.camCur.look.lerp(wantLook, 0.06);
+    cam.position.copy(this.camCur.pos);
+    cam.lookAt(this.camCur.look);
+
+    // tile animation
+    for (const o of this.order) {
+      const a = o.anim, p = o.pose;
+      if (!p) continue;
+      if (a) {
+        const u = Math.max(0, Math.min(1, (now - a.t0) / a.dur));
+        const e = easeIO(u);
+        o.g.position.lerpVectors(a.fp, p.p, e);
+        o.g.position.y += Math.sin(Math.PI * u) * a.lift;
+        o.g.quaternion.slerpQuaternions(a.fq, p.q, e);
+        o.g.scale.setScalar(a.fs + (p.s - a.fs) * e);
+        if (u >= 1) {
+          if (a.bounce && now - a.t0 - a.dur < 0.2) {
+            const v = (now - a.t0 - a.dur) / 0.2;
+            o.g.position.y = p.p.y + Math.sin(Math.PI * v) * 0.09 * (1 - v);
+          } else o.anim = null;
+        }
+      }
+      // highlight halo
+      if (o.glow) {
+        if (!o.halo) {
+          o.halo = new THREE.Mesh(this.haloGeo, new THREE.MeshBasicMaterial({ map: this.haloTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+          o.halo.rotation.x = Math.PI / 2;
+          o.halo.position.y = -TT / 2 - 0.03;
+          o.g.add(o.halo);
+        }
+        o.halo.visible = true;
+        const m = o.halo.material as THREE.MeshBasicMaterial;
+        m.color.set(o.glow === 'hint' ? 0x7fe0b0 : o.glow === 'win' ? 0xffc23a : 0xffd76a);
+        m.opacity = 0.65 + Math.sin(now * 5) * 0.3;
+      } else if (o.halo) o.halo.visible = false;
+    }
+    this.scene.updateMatrixWorld();
+    // copy into the instanced bodies
+    for (const o of this.order) {
+      const mw = o.g.matrixWorld;
+      const inRig = o.g.parent === this.rig;
+      const [iv, bk, ivOff, bkOff] = inRig ? [this.ivoryRig, this.backRig, this.ivoryIM, this.backIM] : [this.ivoryIM, this.backIM, this.ivoryRig, this.backRig];
+      iv.setMatrixAt(o.idx, this.tmpM.multiplyMatrices(mw, this.ivoryOff));
+      bk.setMatrixAt(o.idx, this.tmpM.multiplyMatrices(mw, this.backOff));
+      ivOff.setMatrixAt(o.idx, this.zero);
+      bkOff.setMatrixAt(o.idx, this.zero);
+    }
+    for (const im of [this.ivoryIM, this.backIM, this.ivoryRig, this.backRig]) im.instanceMatrix.needsUpdate = true;
+
+    // last discard marker
+    const ld = this.lastDiscardId !== null ? this.tiles.get(this.lastDiscardId) : null;
+    this.marker.visible = !!ld && !ld.anim && !this.uiState?.reveal;
+    if (ld) {
+      this.marker.position.copy(ld.g.position).setY(ld.g.position.y + 0.95 + Math.sin(now * 3.2) * 0.12);
+      this.marker.rotation.y = now * 1.5;
+    }
+
+    // win: flare + petals
+    if (this.winAt > 0) {
+      const t2 = now - this.winAt;
+      this.flare.intensity = t2 < 1.8 ? Math.sin((t2 / 1.8) * Math.PI) * 26 : 0;
+      this.spot.intensity = 2.6 + (t2 < 1.8 ? Math.sin((t2 / 1.8) * Math.PI) * 0.8 : 0);
+    } else { this.flare.intensity = 0; this.spot.intensity = 2.6; }
+    const dt = 1 / 60;
+    let anyPetal = false;
+    for (let i = 0; i < 90; i++) {
+      const ps = this.petalState[i];
+      if (!ps || ps.life <= 0) { this.petals.setMatrixAt(i, this.zero); continue; }
+      anyPetal = true;
+      ps.life -= dt;
+      ps.v.y -= 6 * dt; ps.v.multiplyScalar(0.985);
+      if (ps.v.y < -1.6) ps.v.y = -1.6;
+      ps.p.addScaledVector(ps.v, dt);
+      ps.p.x += Math.sin(now * 3 + i) * 0.01;
+      ps.r.x += ps.w.x * dt; ps.r.y += ps.w.y * dt; ps.r.z += ps.w.z * dt;
+      if (ps.p.y < 0.05) { ps.p.y = 0.05; ps.v.set(0, 0, 0); ps.w.multiplyScalar(0.9); }
+      const sc = Math.min(1, ps.life * 2);
+      this.tmpM.compose(ps.p, new THREE.Quaternion().setFromEuler(ps.r), new THREE.Vector3(sc, sc, sc));
+      this.petals.setMatrixAt(i, this.tmpM);
+    }
+    if (anyPetal || this.petals.visible) this.petals.instanceMatrix.needsUpdate = true;
+    this.petals.visible = anyPetal;
+
+    // ambience: lantern flicker, dust, steam
+    this.lanternLight.intensity = 5 + Math.sin(now * 7.3) * 0.6 + Math.sin(now * 13.1) * 0.4;
+    if (this.dust.visible) {
+      const pos = this.dust.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        let y = pos.getY(i) + 0.004;
+        if (y > 10) y = 0.5;
+        pos.setXYZ(i, pos.getX(i) + Math.sin(now * 0.3 + i) * 0.003, y, pos.getZ(i) + Math.cos(now * 0.27 + i) * 0.003);
+      }
+      pos.needsUpdate = true;
+    }
+    this.steam.forEach((sp, i) => {
+      const src = i < 5 ? [10.2, 0.6, -12.6] : [12.4, 0.6, -10.4];
+      const u = ((now * 0.22 + i * 0.2) % 1);
+      sp.position.set(src[0] + Math.sin(now + i) * 0.15 * u, src[1] + u * 2.2, src[2] + Math.cos(now * 0.8 + i) * 0.15 * u);
+      sp.scale.setScalar(0.3 + u * 0.9);
+      (sp.material as THREE.SpriteMaterial).opacity = Math.sin(u * Math.PI) * 0.22;
+    });
+
+    // labels under my tiles
+    if (this.labelLayer.childElementCount) {
+      const L = this.L;
+      for (const o of this.order) {
+        if (!o.label) continue;
+        const show = o.mine && o.pose?.rig && !o.anim && document.body.classList.contains('labels') && this.uiState?.selected !== o.id;
+        o.label.style.display = show ? '' : 'none';
+        if (!show) continue;
+        const v = new THREE.Vector3(0, 0, TL / 2).applyMatrix4(o.g.matrixWorld).project(cam);
+        o.label.style.transform = `translate(${((v.x + 1) / 2 * L.W).toFixed(1)}px, ${((1 - v.y) / 2 * L.H + 4).toFixed(1)}px) translateX(-50%)`;
+      }
+    }
+    this.renderer.render(this.scene, cam);
+  }
+}
+

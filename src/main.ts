@@ -16,13 +16,16 @@ import { $, $$, esc, h, mini, wait } from './ui/dom';
 import { getLang, setLang, t, type Key } from './ui/i18n';
 import { AWARD_TILE, AWARDS, load, reset, save, todayKey, type AwardId, type Data, type SavedGame } from './ui/store';
 import { STRIP_H, Table, type UIState } from './ui/table';
-import { applyTheme, BACK_SWATCHES, FACE_SWATCHES, FELT_SWATCHES, PRESETS, SCENES, type Theme } from './ui/theme';
+import { Table3D, webglAvailable } from './ui/table3d';
+import { applyTheme, BACK_SWATCHES, CLOTH_PATTERNS, FACE_SWATCHES, FELT_SWATCHES, PRESETS, SCENES, type Theme } from './ui/theme';
 
 // ---------------------------------------------------------------- state
 const Q = new URLSearchParams(location.search);
 let data: Data = load();
 setLang(data.settings.lang);
-const table = new Table($('#table'));
+const use3D = webglAvailable() && Q.get('gl') !== '0';
+const table: Table | Table3D = use3D ? new Table3D($('#table')) : new Table($('#table'));
+table.setQuality(data.settings.quality);
 const hud = $('#hud');
 const screen = $('#screen');
 const modal = $('#modal');
@@ -62,6 +65,8 @@ function applyLook() {
   injectSprite();
   const sc = $('#scene');
   sc.dataset.scene = data.theme.scene;
+  table.applyTheme(data.theme);
+  document.body.classList.toggle('labels', data.settings.labels);
 }
 
 function layout() {
@@ -94,7 +99,7 @@ function nextToast() {
 
 function bubble(seat: number, text: string, cls = '') {
   const [x, y] = table.seatPoint(seat);
-  const el = h(`<div class="bubble ${cls}" style="left:${x}px;top:${y}px">${esc(text)}</div>`);
+  const el = h(`<div class="bubble ${cls}" style="left:${x}px;top:${y}px"><i class="bav" style="background-image:url(${AVATARS[seat]})"></i><span>${esc(text)}</span></div>`);
   $('#table').appendChild(el);
   setTimeout(() => el.classList.add('out'), 1100 * speed());
   setTimeout(() => el.remove(), 1500 * speed());
@@ -130,8 +135,7 @@ function tileShort(k: number): string {
 function updateLabels() {
   const big = table.L.HW >= 44;
   for (const tl of game?.players[0].hand ?? []) {
-    const el = table.tiles.get(tl.id);
-    const lbl = el?.querySelector('.lbl');
+    const lbl = table.labelEl(tl.id);
     if (lbl) lbl.textContent = big ? tileName(tl.k) : tileShort(tl.k);
   }
 }
@@ -377,10 +381,9 @@ function makeHook(my: number) {
         // stagger the deal
         const order: number[] = [];
         for (let r = 0; r < 13; r++) for (let s = 0; s < 4; s++) { const tl = g.players[s].hand[r]; if (tl) order.push(tl.id); }
-        order.forEach((id, i) => { const el = table.tiles.get(id); if (el) el.style.transitionDelay = `${i * 9 * speed()}ms`; });
+        table.stagger(order, (use3D ? 22 : 9) * speed());
         draw();
-        await pause(900, my);
-        order.forEach((id) => { const el = table.tiles.get(id); if (el) el.style.transitionDelay = ''; });
+        await pause(use3D ? 1500 : 900, my);
         sfx('deal');
         break;
       }
@@ -698,7 +701,12 @@ function toTitle() {
         </div>
       </div>
     </div>
-    <div class="title-tiles">${[31, 27, 9, 22, 32].map((k) => mini(k)).join('')}</div>`;
+    <div class="title-tiles">${[31, 27, 9, 22, 32].map((k) => mini(k)).join('')}</div>
+    <div class="title-glints">${Array.from({ length: 14 }, (_, i) => `<i style="left:${(i * 37) % 100}%;animation-duration:${9 + (i % 5) * 2}s;animation-delay:${-i * 1.3}s;--dx:${(i % 3) * 30 - 30}px"></i>`).join('')}</div>`;
+  screen.onpointermove = (e) => {
+    screen.style.setProperty('--px', ((e.clientX / innerWidth) * 2 - 1).toFixed(3));
+    screen.style.setProperty('--py', ((e.clientY / innerHeight) * 2 - 1).toFixed(3));
+  };
   $$('.lang button', screen).forEach((b) => (b.onclick = () => { setLangAndSave(b.dataset.l as 'en' | 'id'); toTitle(); }));
   $('.t-full', screen).onclick = () => toggleFullscreen();
   $('.b-play', screen).onclick = () => { sfx('confirm'); if (!data.seenIntro) { data.seenIntro = true; persist(); openHowTo(() => newGame(), true); } else newGame(); };
@@ -745,6 +753,7 @@ function openSettings(back?: () => void) {
     ${row(t('music'), `<input type="range" min="0" max="100" value="${Math.round(s.music * 100)}" data-r="music">`)}
     ${row(t('sfx'), `<input type="range" min="0" max="100" value="${Math.round(s.sfx * 100)}" data-r="sfx">`)}
     ${row(t('speed'), seg('speed', [['slow', t('slow')], ['normal', t('normal')], ['fast', t('fast')]], s.speed))}
+    ${use3D ? row(t('quality'), seg('quality', [['low', t('qLow')], ['high', t('qHigh')]], s.quality)) : ''}
     <h3>${t('hints')}</h3>
     ${row(t('labels'), toggle('labels', s.labels))}
     ${row(t('autoHints'), toggle('autoHints', s.autoHints))}
@@ -763,6 +772,7 @@ function openSettings(back?: () => void) {
     const k = sg.dataset.s!;
     if (k === 'lang') { setLangAndSave(v as 'en' | 'id'); if (!game) toTitle(); else renderHud(); openSettings(back); return; }
     if (k === 'speed') s.speed = v as typeof s.speed;
+    if (k === 'quality') { s.quality = v as typeof s.quality; table.setQuality(s.quality); }
     if (k === 'difficulty') s.difficulty = v as typeof s.difficulty;
     if (k === 'length') s.rules.length = v as 'east' | 'full';
     if (k === 'minFan') s.rules.minFan = Number(v);
@@ -778,6 +788,7 @@ function openSettings(back?: () => void) {
     if (k === 'flowers') s.rules.flowers = on;
     else (s as unknown as Record<string, boolean>)[k] = on;
     ui.labels = s.labels;
+    document.body.classList.toggle('labels', s.labels);
     sfx('click');
     persist();
     if (game) { renderHud(); draw(); }
@@ -805,6 +816,7 @@ function openCredits(back: () => void) {
     <p><b>Tea &amp; Tiles</b> by Gianne Angely.</p>
     <p>Illustrations made with Google Flow.</p>
     <p>Tile characters: Noto Serif TC (SIL Open Font License). UI fonts: Fraunces, Nunito (SIL OFL).</p>
+    <p>3D table and props made in code with three.js (MIT License).</p>
     <p>Sound effects: Kenney (kenney.nl), CC0: Casino Audio, Interface Sounds, Music Jingles.</p>
     <p>Music (CC0): “Hot Spring Town” by kistol, “Cozy Puzzle Title” by mintodog (OpenGameArt.org).</p>
   </div></div>`, true, back);
@@ -888,6 +900,7 @@ function openCustomizer(back?: () => void) {
           <h3>${t('felt')}</h3>${sw('felt', FELT_SWATCHES)}
           <h3>${t('tileFace')}</h3>${sw('face', FACE_SWATCHES)}
           <h3>${t('tileBack')}</h3>${sw('back', BACK_SWATCHES)}
+          <h3>${t('tablePattern')}</h3><div class="chips">${CLOTH_PATTERNS.map((p) => `<button class="chip${th.cloth === p ? ' on' : ''}" data-cloth="${p}">${t(`c_${p}` as Key)}</button>`).join('')}</div>
           <h3>${t('pattern')}</h3><div class="chips">${BACK_PATTERNS.map((p) => `<button class="chip${th.pattern === p ? ' on' : ''}" data-pat="${p}">${t(`p_${p}` as Key)}</button>`).join('')}</div>
           <h3>${t('scene')}</h3><div class="scenes">${SCENES.map((s) => `<button class="scn${th.scene === s ? ' on' : ''}" data-scn="${s}" data-scene="${s}"><span>${t(`s_${s}` as Key)}</span></button>`).join('')}</div>
         </div>
@@ -907,6 +920,12 @@ function openCustomizer(back?: () => void) {
       inp.onchange = () => { data.theme[key] = inp.value; custom(); };
     });
     $$('[data-pat]', modal).forEach((b) => (b.onclick = () => { data.theme.pattern = b.dataset.pat as Theme['pattern']; custom(); }));
+    $$('[data-cloth]', modal).forEach((b) => (b.onclick = () => { data.theme.cloth = b.dataset.cloth as Theme['cloth']; custom(); }));
+    if (table instanceof Table3D) {
+      const f = $('.cp-felt', modal) as HTMLElement;
+      f.style.background = `url(${table.feltPreview(th, 512)}) center / cover no-repeat`;
+      f.style.boxShadow = `inset 0 0 0 7px ${th.wood}, inset 0 0 0 9px rgba(0,0,0,.35), 0 10px 24px rgba(0,0,0,.3)`;
+    }
     $$('[data-scn]', modal).forEach((b) => (b.onclick = () => { data.theme.scene = b.dataset.scn as Theme['scene']; custom(); }));
   };
   const custom = () => { data.themeId = 'custom'; award('custom'); commit(); };
@@ -927,7 +946,7 @@ function openCustomizer(back?: () => void) {
 declare global { interface Window { __tt: unknown } }
 window.__tt = {
   get game() { return game; },
-  ui, data, newGame, toTitle, draw, openSettings, openCustomizer, openHowTo, openStats, openPause, award,
+  ui, data, table, newGame, toTitle, draw, openSettings, openCustomizer, openHowTo, openStats, openPause, award,
   setSpeed: (v: 'slow' | 'normal' | 'fast') => { data.settings.speed = v; },
   showHandResult: (r: HandResult) => showHandResult(r, false, session),
 };

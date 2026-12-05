@@ -3,12 +3,17 @@ import type { BackPattern } from '../render/tileArt';
 export type SceneId = 'teahouse' | 'moongarden' | 'bamboo' | 'sakura' | 'plain';
 export const SCENES: SceneId[] = ['teahouse', 'moongarden', 'bamboo', 'sakura', 'plain'];
 
+export type ClothPattern = 'none' | 'clouds' | 'lattice' | 'waves' | 'compass' | 'blossom';
+export const CLOTH_PATTERNS: ClothPattern[] = ['none', 'clouds', 'lattice', 'waves', 'compass', 'blossom'];
+
 export interface Theme {
   felt: string;
   face: string;
   back: string;
   pattern: BackPattern;
   scene: SceneId;
+  cloth: ClothPattern; // printed design on the table felt
+  wood: string; // table rim
 }
 
 export interface Preset {
@@ -18,14 +23,14 @@ export interface Preset {
 }
 
 export const PRESETS: Preset[] = [
-  { id: 'teahouse', theme: { felt: '#2f6b5a', face: '#f6eddb', back: '#d9663b', pattern: 'waves', scene: 'teahouse' } },
-  { id: 'moongarden', theme: { felt: '#26365e', face: '#fbfaf5', back: '#d6a72e', pattern: 'clouds', scene: 'moongarden' } },
-  { id: 'bamboo', theme: { felt: '#5f7d43', face: '#f8ebbd', back: '#2e8b6f', pattern: 'stripes', scene: 'bamboo' } },
-  { id: 'sakura', theme: { felt: '#a35d67', face: '#fbe7e6', back: '#7c3f74', pattern: 'dots', scene: 'sakura' }, unlock: 'win5' },
-  { id: 'midnight', theme: { felt: '#22252c', face: '#2d3038', back: '#c9a243', pattern: 'lattice', scene: 'moongarden' }, unlock: 'fan5' },
-  { id: 'persimmon', theme: { felt: '#9b4a32', face: '#fff4e0', back: '#2c4f86', pattern: 'lattice', scene: 'teahouse' }, unlock: 'daily1' },
-  { id: 'lagoon', theme: { felt: '#1d5e70', face: '#e3f1f0', back: '#e07a5f', pattern: 'waves', scene: 'bamboo' }, unlock: 'flush' },
-  { id: 'plum', theme: { felt: '#4a2e4f', face: '#f7efe2', back: '#2e8b6f', pattern: 'clouds', scene: 'sakura' }, unlock: 'games3' },
+  { id: 'teahouse', theme: { felt: '#2f6b5a', face: '#f6eddb', back: '#d9663b', pattern: 'waves', scene: 'teahouse', cloth: 'clouds', wood: '#6b3a22' } },
+  { id: 'moongarden', theme: { felt: '#26365e', face: '#fbfaf5', back: '#d6a72e', pattern: 'clouds', scene: 'moongarden', cloth: 'compass', wood: '#2b2530' } },
+  { id: 'bamboo', theme: { felt: '#5f7d43', face: '#f8ebbd', back: '#2e8b6f', pattern: 'stripes', scene: 'bamboo', cloth: 'lattice', wood: '#a37a45' } },
+  { id: 'sakura', theme: { felt: '#a35d67', face: '#fbe7e6', back: '#7c3f74', pattern: 'dots', scene: 'sakura', cloth: 'blossom', wood: '#5c302b' }, unlock: 'win5' },
+  { id: 'midnight', theme: { felt: '#22252c', face: '#2d3038', back: '#c9a243', pattern: 'lattice', scene: 'moongarden', cloth: 'waves', wood: '#1d1b20' }, unlock: 'fan5' },
+  { id: 'persimmon', theme: { felt: '#9b4a32', face: '#fff4e0', back: '#2c4f86', pattern: 'lattice', scene: 'teahouse', cloth: 'compass', wood: '#4a2a1a' }, unlock: 'daily1' },
+  { id: 'lagoon', theme: { felt: '#1d5e70', face: '#e3f1f0', back: '#e07a5f', pattern: 'waves', scene: 'bamboo', cloth: 'waves', wood: '#8a6a48' }, unlock: 'flush' },
+  { id: 'plum', theme: { felt: '#4a2e4f', face: '#f7efe2', back: '#2e8b6f', pattern: 'clouds', scene: 'sakura', cloth: 'blossom', wood: '#3a2230' }, unlock: 'games3' },
 ];
 
 export const FELT_SWATCHES = ['#2f6b5a', '#26365e', '#5f7d43', '#a35d67', '#22252c', '#9b4a32', '#1d5e70', '#4a2e4f'];

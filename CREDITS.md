@@ -20,3 +20,4 @@ Tea & Tiles by Gianne Angely.
 
 - Title, table scenes, character avatars and the tutorial host were made for this game with Google Flow.
 - Mahjong tiles are drawn procedurally in SVG by the game itself.
+- The 3D table, tiles and props (teapot, cups, plate, plant, lantern) are modelled in code with **three.js** (MIT License); the teapot shape is three.js's TeapotGeometry. No outside 3D models are used.

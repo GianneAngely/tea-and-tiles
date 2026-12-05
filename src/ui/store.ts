@@ -14,6 +14,7 @@ export interface Settings {
   autoHints: boolean;
   helper: boolean;
   tapTwice: boolean;
+  quality: 'high' | 'low';
 }
 
 export interface Stats {
@@ -65,6 +66,7 @@ export function defaults(): Data {
       autoHints: true,
       helper: true,
       tapTwice: matchMedia('(pointer: coarse)').matches,
+      quality: matchMedia('(pointer: coarse)').matches ? 'low' : 'high',
     },
     stats: { games: 0, hands: 0, wins: 0, selfDraws: 0, bestFan: 0, firsts: 0, dailyStreak: 0, bestDailyStreak: 0, lastDaily: '' },
     awards: [],
@@ -88,7 +90,17 @@ function merge<T>(base: T, over: unknown): T {
 export function load(): Data {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return merge(defaults(), JSON.parse(raw));
+    if (raw) {
+      const saved = JSON.parse(raw);
+      const d = merge(defaults(), saved);
+      // themes saved before the 3D table had no cloth/wood: take them from the matching preset
+      if (saved?.theme && !saved.theme.cloth) {
+        const p = PRESETS.find((x) => x.id === d.themeId) ?? PRESETS[0];
+        d.theme.cloth = p.theme.cloth;
+        d.theme.wood = p.theme.wood;
+      }
+      return d;
+    }
   } catch { /* storage blocked or corrupt: start fresh */ }
   return defaults();
 }
