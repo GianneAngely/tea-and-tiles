@@ -688,10 +688,13 @@ export class Table3D {
   }
 
   private anchor(s: number): [number, number] {
-    const L = this.L;
     // far seats sit just beyond the far rim so they never cover the far hands or the props
     const v = (s === 2 || s === 3 ? seatPos(s, -11.6, 0.5, 12.6).setZ(-FELT - RIM - 2.2) : seatPos(s, -11.6, 0.5, 12.6)).project(this.camera);
-    let x = (v.x + 1) / 2 * L.W, y = (1 - v.y) / 2 * L.H;
+    return [(v.x + 1) / 2 * this.L.W, (1 - v.y) / 2 * this.L.H];
+  }
+
+  private clampBadge(x: number, y: number): [number, number] {
+    const L = this.L;
     const short = L.land && L.H < 500;
     const mw = L.land && !short ? 92 : 30, mh = L.land && !short ? 34 : 40;
     x = Math.max(L.pad + mw, Math.min(L.W - L.pad - mw, x));
@@ -699,21 +702,68 @@ export class Table3D {
     return [x, y];
   }
 
+  /** Screen boxes of every tile at its target pose, so badges can keep clear of them. */
+  private tileBoxes(): number[][] {
+    const L = this.L;
+    this.camera.updateMatrixWorld();
+    const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0);
+    const out: number[][] = [];
+    const c = new THREE.Vector3(), e = new THREE.Vector3();
+    for (const o of this.order) {
+      if (!o.pose) continue;
+      c.copy(o.pose.p);
+      if (o.pose.rig) this.rig.localToWorld(c);
+      e.copy(c).addScaledVector(right, TL * 0.55 * o.pose.s * (o.pose.rig ? this.rig.scale.x : 1));
+      c.project(this.camera); e.project(this.camera);
+      const x = (c.x + 1) / 2 * L.W, y = (1 - c.y) / 2 * L.H;
+      const r = Math.abs((e.x - c.x) / 2 * L.W);
+      out.push([x - r, y - r, x + r, y + r]);
+    }
+    return out;
+  }
+
   private renderBadges(g: Game, ui: UIState) {
     const winds = '東南西北';
+    const avoid = this.tileBoxes();
+    for (const sel of ['.helper-strip', '.actionbar > *']) {
+      document.querySelectorAll<HTMLElement>(sel).forEach((el) => {
+        const r = el.getBoundingClientRect(), t0 = this.root.getBoundingClientRect();
+        if (r.width) avoid.push([r.left - t0.left, r.top - t0.top, r.right - t0.left, r.bottom - t0.top]);
+      });
+    }
     for (let s = 0; s < 4; s++) {
       const b = this.badges[s];
-      const [x, y] = this.anchor(s);
       const pl = g.players[s];
-      b.style.left = `${x}px`;
-      b.style.top = `${y}px`;
       b.classList.toggle('turn', ui.turn === s);
       b.classList.toggle('won', ui.winner === s);
       b.innerHTML = `<div class="av" style="background-image:url(${ui.avatars[s]})"></div>` +
         `<div class="bd"><div class="nm">${ui.names[s]}</div><div class="sc">${pl.score.toLocaleString()}</div></div>` +
         `<div class="wd${g.dealer === s ? ' dealer' : ''}" title="${g.dealer === s ? t('dealer') : ''}">${glyphSVG(winds[g.seatWind(s)])}</div>`;
+      const hw = b.offsetWidth / 2 + 6, hh = b.offsetHeight / 2 + 6;
+      const [ax, ay] = this.anchor(s);
+      // nearest spot to the seat anchor that covers no tile, pill or other badge
+      let best: [number, number] = this.clampBadge(ax, ay), bestCost = Infinity;
+      for (const [dx, dy] of this.badgeSteps) {
+        const [x, y] = this.clampBadge(ax + dx, ay + dy);
+        let hit = 0;
+        for (const a of avoid) {
+          const ox = Math.min(x + hw, a[2]) - Math.max(x - hw, a[0]), oy = Math.min(y + hh, a[3]) - Math.max(y - hh, a[1]);
+          if (ox > 0 && oy > 0) hit += ox * oy;
+        }
+        if (hit < bestCost) { bestCost = hit; best = [x, y]; }
+        if (hit === 0) break; // steps are sorted nearest first
+      }
+      b.style.left = `${best[0]}px`;
+      b.style.top = `${best[1]}px`;
+      avoid.push([best[0] - hw, best[1] - hh, best[0] + hw, best[1] + hh]);
     }
   }
+
+  private badgeSteps: [number, number][] = (() => {
+    const out: [number, number][] = [];
+    for (let dx = -260; dx <= 260; dx += 13) for (let dy = -200; dy <= 200; dy += 10) out.push([dx, dy]);
+    return out.sort((a, b) => Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1]));
+  })();
 
   /** Screen centre of a tile (tests). */
   screenOf(id: number): [number, number] | null {
@@ -729,6 +779,12 @@ export class Table3D {
     if (s === 0) return [L.W / 2, L.stripY - STRIP_H - 30];
     const v = seatPos(s, 0, 2.6, HAND_R - 1.5).project(this.camera);
     return [Math.max(80, Math.min(L.W - 80, (v.x + 1) / 2 * L.W)), Math.max(60, (1 - v.y) / 2 * L.H)];
+  }
+
+  /** Screen centre of the table, over the console (win banner): no hand is ever there. */
+  centerPoint(): [number, number] {
+    const v = new THREE.Vector3(0, 1.5, 0).project(this.camera);
+    return [(v.x + 1) / 2 * this.L.W, (1 - v.y) / 2 * this.L.H];
   }
 
   // ------------------------------------------------------------ effects

@@ -356,6 +356,11 @@ export class Table {
     return [L.sideX + L.OW * 2.4, L.cy];
   }
 
+  /** Screen centre of the table (win banner). */
+  centerPoint(): [number, number] {
+    return [this.L.cx, this.L.cy];
+  }
+
   labelEl(id: number): HTMLElement | null {
     return this.tiles.get(id)?.querySelector('.lbl') ?? null;
   }

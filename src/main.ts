@@ -98,7 +98,8 @@ function nextToast() {
 }
 
 function bubble(seat: number, text: string, cls = '') {
-  const [x, y] = table.seatPoint(seat);
+  // the win banner goes over the table centre so it never hides the winner's flipped hand
+  const [x, y] = cls === 'big' ? table.centerPoint() : table.seatPoint(seat);
   const el = h(`<div class="bubble ${cls}" style="left:${x}px;top:${y}px"><i class="bav" style="background-image:url(${AVATARS[seat]})"></i><span>${esc(text)}</span></div>`);
   $('#table').appendChild(el);
   setTimeout(() => el.classList.add('out'), 1100 * speed());
@@ -239,6 +240,7 @@ function showHint() {
 function draw() {
   if (!game) return;
   table.render(game, ui);
+  document.body.classList.toggle('reveal', ui.reveal);
   updateLabels();
   updateHelper();
 }

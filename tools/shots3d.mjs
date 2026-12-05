@@ -15,7 +15,7 @@ async function open(w, h, dpr, q) {
 // wait until the human has a few discards and a claim or two on the table
 async function midGame(page, minDiscards = 18) {
   for (let i = 0; i < 400; i++) {
-    const n = await page.evaluate(() => { const g = window.__tt.game; return g ? g.players.reduce((a, p) => a + p.discards.length, 0) : 0; });
+    const n = await page.evaluate(() => { const g = window.__tt.game; if (document.querySelector('#modal.open')) { document.querySelector('#modal.open .go')?.click(); return 0; } return g ? g.players.reduce((a, p) => a + p.discards.length, 0) : 0; });
     if (n >= minDiscards) return;
     await sleep(100);
   }

@@ -582,3 +582,6 @@ body.gl3d.short .badge .av { width: 34px; height: 34px; }
 body.gl3d.short .badge .nm { display: none; }
 body.gl3d.short .badge .sc { font-size: 12px; text-align: center; padding-top: 2px; }
 body.gl3d.short .badge .wd { position: absolute; top: -6px; right: -8px; width: 20px; height: 20px; font-size: 11px; }
+
+/* hand over: the helper pills step aside for the reveal */
+body.reveal .helper-strip { visibility: hidden; }

@@ -45,7 +45,7 @@ export function feltTexture(t: Theme, size: number): HTMLCanvasElement {
   }
   x.globalAlpha = 1;
   // printed design, tinted from the felt colour
-  const ink = mix(felt, '#fff6e0', 0.22);
+  const ink = mix(felt, '#fff6e0', 0.3);
   const shade = mix(felt, '#000000', 0.2);
   x.save();
   drawCloth(x, t.cloth, S, ink, shade);
@@ -54,20 +54,20 @@ export function feltTexture(t: Theme, size: number): HTMLCanvasElement {
   const trim = mix(t.wood, '#e8c37a', 0.65);
   const m = S * 0.045;
   x.strokeStyle = trim;
-  x.globalAlpha = 0.55;
-  x.lineWidth = S * 0.004;
+  x.globalAlpha = 0.78;
+  x.lineWidth = S * 0.005;
   x.strokeRect(m, m, S - 2 * m, S - 2 * m);
-  x.globalAlpha = 0.35;
-  x.lineWidth = S * 0.0015;
+  x.globalAlpha = 0.5;
+  x.lineWidth = S * 0.002;
   x.setLineDash([S * 0.006, S * 0.004]);
   x.strokeRect(m + S * 0.01, m + S * 0.01, S - 2 * m - S * 0.02, S - 2 * m - S * 0.02);
   x.setLineDash([]);
-  x.globalAlpha = 0.55;
+  x.globalAlpha = 0.8;
   for (let i = 0; i < 4; i++) {
     x.save();
     x.translate(i % 2 ? S - m : m, i < 2 ? m : S - m);
     x.scale(i % 2 ? -1 : 1, i < 2 ? 1 : -1);
-    cornerScroll(x, S * 0.07, trim);
+    cornerScroll(x, S * 0.08, trim);
     x.restore();
   }
   x.globalAlpha = 1;
@@ -106,7 +106,7 @@ function drawCloth(x: CanvasRenderingContext2D, p: ClothPattern, S: number, ink:
   };
   if (p === 'clouds') {
     inner(() => {
-      x.globalAlpha = 0.17; x.lineWidth = S * 0.0028;
+      x.globalAlpha = 0.27; x.lineWidth = S * 0.0034;
       const st = S / 9;
       for (let j = 0; j < 10; j++) for (let i = 0; i < 10; i++) {
         const cx = i * st + (j % 2) * st * 0.5, cy = j * st;
@@ -115,18 +115,18 @@ function drawCloth(x: CanvasRenderingContext2D, p: ClothPattern, S: number, ink:
     });
   } else if (p === 'lattice') {
     inner(() => {
-      x.globalAlpha = 0.15; x.lineWidth = S * 0.0022;
+      x.globalAlpha = 0.23; x.lineWidth = S * 0.0026;
       const st = S / 22;
       for (let i = -24; i < 48; i++) {
         x.beginPath(); x.moveTo(i * st, 0); x.lineTo(i * st + S, S); x.stroke();
         x.beginPath(); x.moveTo(i * st, S); x.lineTo(i * st + S, 0); x.stroke();
       }
-      x.globalAlpha = 0.1;
+      x.globalAlpha = 0.16;
       for (let j = 0; j < 23; j++) for (let i = 0; i < 23; i++) { x.beginPath(); x.arc(i * st, j * st, S * 0.003, 0, 7); x.fill(); }
     });
   } else if (p === 'waves') {
     inner(() => {
-      x.globalAlpha = 0.15; x.lineWidth = S * 0.0024;
+      x.globalAlpha = 0.23; x.lineWidth = S * 0.0028;
       const r = S / 26;
       for (let j = 0; j < 30; j++) for (let i = -1; i < 15; i++) {
         const cx = i * r * 2 + (j % 2) * r, cy = j * r * 0.9;
@@ -136,11 +136,11 @@ function drawCloth(x: CanvasRenderingContext2D, p: ClothPattern, S: number, ink:
   } else if (p === 'blossom') {
     inner(() => {
       const r = rng(3);
-      x.globalAlpha = 0.17;
+      x.globalAlpha = 0.26;
       for (let i = 0; i < 70; i++) blossom(x, r() * S, r() * S, S * (0.012 + r() * 0.014), r() * 6);
     });
   } else if (p === 'compass') {
-    x.globalAlpha = 0.13;
+    x.globalAlpha = 0.21;
     x.translate(S / 2, S / 2);
     x.lineWidth = S * 0.003;
     for (const rr of [0.2, 0.36, 0.37]) { x.beginPath(); x.arc(0, 0, S * rr, 0, 7); x.stroke(); }
@@ -151,10 +151,10 @@ function drawCloth(x: CanvasRenderingContext2D, p: ClothPattern, S: number, ink:
       x.lineTo(Math.cos(a + Math.PI / 2) * S * w, Math.sin(a + Math.PI / 2) * S * w);
       x.lineTo(Math.cos(a - Math.PI / 2) * S * w, Math.sin(a - Math.PI / 2) * S * w);
       x.closePath();
-      x.globalAlpha = i % 2 ? 0.07 : 0.12;
+      x.globalAlpha = i % 2 ? 0.12 : 0.19;
       x.fill();
     }
-    x.globalAlpha = 0.16;
+    x.globalAlpha = 0.25;
     const winds = ['東', '南', '西', '北'];
     // owner of each side reads their own wind: south edge = 南 is not right for every seat, so stay generic: four winds around the ring
     for (let i = 0; i < 4; i++) {
@@ -162,6 +162,24 @@ function drawCloth(x: CanvasRenderingContext2D, p: ClothPattern, S: number, ink:
       drawGlyph(x, winds[[1, 2, 3, 0][i]], 0, S * 0.405, S * 0.05, ink);
       x.restore();
     }
+  }
+  // centre medallion under the console for the all-over patterns (compass draws its own)
+  if (p !== 'compass' && p !== 'none') {
+    x.save();
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    x.translate(S / 2, S / 2);
+    x.globalAlpha = 0.24; x.lineWidth = S * 0.003;
+    for (const rr of [0.15, 0.162]) { x.beginPath(); x.arc(0, 0, S * rr, 0, 7); x.stroke(); }
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2, d = S * 0.156, w = S * 0.01;
+      x.beginPath();
+      x.moveTo(Math.cos(a) * (d - w * 1.6), Math.sin(a) * (d - w * 1.6));
+      x.lineTo(Math.cos(a + 0.06) * d, Math.sin(a + 0.06) * d);
+      x.lineTo(Math.cos(a) * (d + w * 1.6), Math.sin(a) * (d + w * 1.6));
+      x.lineTo(Math.cos(a - 0.06) * d, Math.sin(a - 0.06) * d);
+      x.closePath(); x.fill();
+    }
+    x.restore();
   }
   void shade;
 }
