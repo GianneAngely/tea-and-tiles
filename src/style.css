@@ -395,6 +395,15 @@ input[type=range] { width: 180px; accent-color: var(--accent); }
 .chips .chip { justify-content: center; padding: 0 4px; }
 .panel .chip { background: #fff; color: var(--ink-ui); box-shadow: inset 0 0 0 2px var(--line); backdrop-filter: none; height: 32px; font-size: 13px; }
 .panel .chip.on { background: var(--jade); color: #fff; box-shadow: none; }
+.pats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; padding: 3px 5px; }
+.pat { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 0; background: none; border: 0; cursor: pointer; color: inherit; }
+.pat .pv { display: block; width: 100%; max-width: 54px; aspect-ratio: 1; border-radius: 12px; background: center / cover no-repeat; box-shadow: inset 0 0 0 2px rgba(0,0,0,.12); transition: transform .15s; }
+.pat .pv.back { aspect-ratio: 3 / 4; max-width: 40px; border-radius: 9px; box-shadow: 0 2px 0 rgba(0,0,0,.18); }
+.pat .pv.back svg { display: block; width: 100%; height: 100%; }
+.pat span { font: 700 10px/1.1 var(--font-b); opacity: .72; text-align: center; }
+.pat.on .pv { box-shadow: 0 0 0 3px var(--paper), 0 0 0 5px var(--accent); }
+.pat.on span { opacity: 1; color: var(--accent); }
+.pat:hover .pv { transform: translateY(-1px); }
 .scenes { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; padding: 0 5px 5px; }
 .scn { height: 50px; border-radius: 12px; position: relative; overflow: hidden; box-shadow: inset 0 0 0 2px rgba(0,0,0,.1); }
 .scn span { position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 4px 5px; font: 800 11px/1.1 var(--font-b); color: #fff; background: linear-gradient(transparent, rgba(0,0,0,.6)); }

@@ -311,6 +311,31 @@ const PATTERN_SVG: Record<BackPattern, string> = {
   clouds: `<pattern id="p" width="24" height="18" patternUnits="userSpaceOnUse"><path d="M3 12c0-3 3-4 5-3c1-3 6-3 7 0c3-1 5 1 4 3M15 3c1-2 4-2 5 0" stroke="C" stroke-width="1.3" stroke-linecap="round" fill="none"/></pattern>`,
 };
 
+/** Small table-design swatch for the customizer: the cloth print on the felt colour, boosted so it reads at icon size. */
+export function clothSwatch(t: Theme, p: ClothPattern, size = 128): string {
+  const S = 288;
+  const [pc, px] = canvas(S, S);
+  drawCloth(px, p, S, mix(t.felt, '#fff6e0', 0.55), mix(t.felt, '#000000', 0.3));
+  const [c, x] = canvas(size, size);
+  const g = x.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size * 0.75);
+  g.addColorStop(0, mix(t.felt, '#fff3d6', 0.12));
+  g.addColorStop(1, mix(t.felt, '#000000', 0.25));
+  x.fillStyle = g;
+  x.fillRect(0, 0, size, size);
+  const m = S * 0.16;
+  for (let i = 0; i < 3; i++) x.drawImage(pc, m, m, S - 2 * m, S - 2 * m, 0, 0, size, size);
+  return c.toDataURL('image/jpeg', 0.85);
+}
+
+/** Small tile-back swatch (inline SVG) for the customizer: back colour + pattern + inner line. */
+export function backSwatchSVG(t: Theme, p: BackPattern): string {
+  const col = themeVars(t)['--tbp'];
+  const pat = PATTERN_SVG[p].replace(/"C"/g, `"${col}"`).replace('id="p"', `id="bs-${p}"`);
+  return `<svg viewBox="0 0 60 80" aria-hidden="true"><defs>${pat}</defs><rect width="60" height="80" rx="9" fill="${t.back}"/>` +
+    (pat ? `<rect x="2" y="2" width="56" height="76" rx="7" fill="url(#bs-${p})" opacity=".55"/>` : '') +
+    `<rect x="5" y="5" width="50" height="70" rx="5" fill="none" stroke="${col}" stroke-width="1.4" opacity=".8"/></svg>`;
+}
+
 /** Back decal: pattern + inner line, transparent elsewhere (60x80 units). */
 export async function backTexture(t: Theme): Promise<HTMLCanvasElement> {
   const col = themeVars(t)['--tbp'];

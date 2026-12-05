@@ -10,6 +10,7 @@ import { Game, type ClaimChoice, type ClaimOptions, type HandResult, type SelfAc
 import { shanten, waits } from './engine/hand';
 import { playHand, type Agent, type GameEvent } from './engine/loop';
 import { hashString, toCounts, type Tile } from './engine/tiles';
+import { backSwatchSVG, clothSwatch } from './render/tableTex';
 import { BACK_PATTERNS, spriteMarkup } from './render/tileArt';
 import { playMusic, rumble, setVolumes, sfx, unlockAudio } from './ui/audio';
 import { $, $$, esc, h, mini, wait } from './ui/dom';
@@ -917,8 +918,8 @@ function openCustomizer(back?: () => void) {
           <h3>${t('felt')}</h3>${sw('felt', FELT_SWATCHES)}
           <h3>${t('tileFace')}</h3>${sw('face', FACE_SWATCHES)}
           <h3>${t('tileBack')}</h3>${sw('back', BACK_SWATCHES)}
-          <h3>${t('tablePattern')}</h3><div class="chips">${CLOTH_PATTERNS.map((p) => `<button class="chip${th.cloth === p ? ' on' : ''}" data-cloth="${p}">${t(`c_${p}` as Key)}</button>`).join('')}</div>
-          <h3>${t('pattern')}</h3><div class="chips">${BACK_PATTERNS.map((p) => `<button class="chip${th.pattern === p ? ' on' : ''}" data-pat="${p}">${t(`p_${p}` as Key)}</button>`).join('')}</div>
+          <h3>${t('tablePattern')}</h3><div class="pats">${CLOTH_PATTERNS.map((p) => `<button class="pat${th.cloth === p ? ' on' : ''}" data-cloth="${p}" title="${t(`c_${p}` as Key)}" aria-label="${t(`c_${p}` as Key)}" aria-pressed="${th.cloth === p}"><i class="pv cloth" style="background-image:url(${clothSwatch(th, p)})"></i><span>${t(`c_${p}` as Key)}</span></button>`).join('')}</div>
+          <h3>${t('pattern')}</h3><div class="pats">${BACK_PATTERNS.map((p) => `<button class="pat${th.pattern === p ? ' on' : ''}" data-pat="${p}" title="${t(`p_${p}` as Key)}" aria-label="${t(`p_${p}` as Key)}" aria-pressed="${th.pattern === p}"><i class="pv back">${backSwatchSVG(th, p)}</i><span>${t(`p_${p}` as Key)}</span></button>`).join('')}</div>
           <h3>${t('scene')}</h3><div class="scenes">${SCENES.map((s) => `<button class="scn${th.scene === s ? ' on' : ''}" data-scn="${s}" data-scene="${s}"><span>${t(`s_${s}` as Key)}</span></button>`).join('')}</div>
         </div>
       </div></div>`, true, back);
