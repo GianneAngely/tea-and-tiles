@@ -63,6 +63,23 @@ export function sfx(name: Sfx, rate = 1) {
   src.start();
 }
 
+/** Muffled machine rumble for the auto-table shuffle: the CC0 shuffle sound, slowed and low-passed, quiet. */
+export function rumble() {
+  if (!ctx || !gain || sfxVol <= 0) return;
+  const b = buffers.get('shuffle');
+  if (!b) return;
+  const src = ctx.createBufferSource();
+  src.buffer = b;
+  src.playbackRate.value = 0.55;
+  const lp = ctx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.value = 420;
+  const g = ctx.createGain();
+  g.gain.value = 0.45;
+  src.connect(lp); lp.connect(g); g.connect(gain);
+  src.start();
+}
+
 export function playMusic(which: 'title' | 'game', force = false) {
   if (track === which && !force && music) return;
   track = which;

@@ -360,9 +360,17 @@ export function consoleTexture(c: HTMLCanvasElement, o: { round: string; roundLa
   const g = x.createLinearGradient(0, 0, 0, S);
   g.addColorStop(0, '#2a2a2e'); g.addColorStop(1, '#151518');
   x.fillStyle = g;
-  x.beginPath(); x.roundRect(S * 0.04, S * 0.04, S * 0.92, S * 0.92, S * 0.08); x.fill();
-  x.strokeStyle = 'rgba(232,195,122,.55)'; x.lineWidth = S * 0.008;
-  x.beginPath(); x.roundRect(S * 0.08, S * 0.08, S * 0.84, S * 0.84, S * 0.06); x.stroke();
+  // round hub face: dark glass, a gold ring and a soft light ring with ticks, like a real auto table's control disc
+  x.beginPath(); x.arc(S / 2, S / 2, S * 0.5, 0, 7); x.fill();
+  x.strokeStyle = 'rgba(232,195,122,.6)'; x.lineWidth = S * 0.008;
+  x.beginPath(); x.arc(S / 2, S / 2, S * 0.455, 0, 7); x.stroke();
+  x.strokeStyle = 'rgba(120,200,190,.22)'; x.lineWidth = S * 0.012;
+  x.beginPath(); x.arc(S / 2, S / 2, S * 0.255, 0, 7); x.stroke();
+  x.strokeStyle = 'rgba(232,195,122,.3)'; x.lineWidth = S * 0.004;
+  for (let i = 0; i < 48; i++) {
+    const a = (i / 48) * Math.PI * 2, r0 = S * (i % 4 === 0 ? 0.415 : 0.428), r1 = S * 0.44;
+    x.beginPath(); x.moveTo(S / 2 + Math.cos(a) * r0, S / 2 + Math.sin(a) * r0); x.lineTo(S / 2 + Math.cos(a) * r1, S / 2 + Math.sin(a) * r1); x.stroke();
+  }
   x.textAlign = 'center'; x.textBaseline = 'middle';
   x.fillStyle = 'rgba(255,240,215,.85)';
   x.font = `700 ${S * 0.065}px Nunito, sans-serif`;
@@ -379,7 +387,7 @@ export function consoleTexture(c: HTMLCanvasElement, o: { round: string; roundLa
     x.translate(S / 2, S / 2);
     x.rotate((-s * Math.PI) / 2);
     const on = o.turn === s;
-    const cy = S * 0.4, r = S * 0.07;
+    const cy = S * 0.335, r = S * 0.065;
     if (on) {
       x.shadowColor = 'rgba(255,205,90,.95)'; x.shadowBlur = S * 0.05;
     }

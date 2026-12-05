@@ -15,6 +15,7 @@ export interface Settings {
   helper: boolean;
   tapTwice: boolean;
   quality: 'high' | 'low';
+  autoTable: boolean; // walls rise out of the table at the start of each hand
 }
 
 export interface Stats {
@@ -67,6 +68,7 @@ export function defaults(): Data {
       helper: true,
       tapTwice: matchMedia('(pointer: coarse)').matches,
       quality: matchMedia('(pointer: coarse)').matches ? 'low' : 'high',
+      autoTable: true,
     },
     stats: { games: 0, hands: 0, wins: 0, selfDraws: 0, bestFan: 0, firsts: 0, dailyStreak: 0, bestDailyStreak: 0, lastDaily: '' },
     awards: [],

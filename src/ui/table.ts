@@ -356,6 +356,20 @@ export class Table {
     return [L.sideX + L.OW * 2.4, L.cy];
   }
 
+  /** End of a hand: tiles fade into the middle (simple 2D take on the auto-table). */
+  sweep(): number {
+    this.layer.animate([{ opacity: 1 }, { opacity: 0, transform: 'scale(.96)' }], { duration: 300, easing: 'ease-in', fill: 'forwards' });
+    return 300;
+  }
+
+  /** Start of a hand: the table slides up into view while the console gives a little shuffle bump. */
+  rise(): number {
+    this.layer.getAnimations().forEach((a) => a.cancel());
+    this.layer.animate([{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }], { duration: 600, easing: 'cubic-bezier(.2,.9,.3,1.25)' });
+    this.centerBox.animate([{ transform: 'scale(1)' }, { transform: 'scale(.94)' }, { transform: 'scale(1)' }], { duration: 600, easing: 'ease-in-out' });
+    return 600;
+  }
+
   /** Screen centre of the table (win banner). */
   centerPoint(): [number, number] {
     return [this.L.cx, this.L.cy];

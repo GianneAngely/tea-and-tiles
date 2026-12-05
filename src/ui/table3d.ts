@@ -38,6 +38,7 @@ interface TileObj {
   anim: Anim | null;
   shown: boolean;
   slot: number;
+  sw: { fp: THREE.Vector3; fq: THREE.Quaternion; fs: number; to: THREE.Vector3; t0: number } | null; // sweep into the hole
   mine: boolean;
   can: boolean;
   glow: string | null;
@@ -49,6 +50,15 @@ const Y = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(1, 0, 0);
 const qYaw = (s: number) => new THREE.Quaternion().setFromAxisAngle(Y, (s * Math.PI) / 2);
 const qx = (deg: number) => new THREE.Quaternion().setFromAxisAngle(X, (deg * Math.PI) / 180);
 const easeIO = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2);
+// ease out with a small overshoot: the settle bump when a wall locks into place
+const easeBack = (u: number) => { const c = 1.6; return 1 + (c + 1) * Math.pow(u - 1, 3) + c * Math.pow(u - 1, 2); };
+// auto-table timeline (seconds from the start of the rise)
+const RISE = { open: 0.25, first: 0.55, gap: 0.14, dur: 0.55, close: 0.2 };
+const HUB_R = 2.6; // the round centre hub (lifts like a real auto table)
+const HUB_LIFT = 0.95;
+const SWEEP = { up: 0.28, go: 0.12, dur: 0.6, down: 0.25 }; // hub up, tiles into the hole, hub down
+const RISE_END = RISE.first + RISE.gap * 3 + RISE.dur + RISE.close;
+const DROP = 1.9; // how far below the felt the walls start
 
 /** Seat-local (lateral, height, radial) to world. Lateral grows to the owner's right; radial grows away from the centre. */
 function seatPos(s: number, lx: number, y: number, lr: number) {
@@ -115,6 +125,19 @@ export class Table3D {
   private themeJob = 0;
   private lastDiscardId: number | null = null;
   private winAt = -1;
+  // auto-table: the console sinks, slots open, the walls rise out of the felt
+  private hub = new THREE.Group();
+  private hubGlow!: THREE.Mesh;
+  private hubY = 0; // current lift
+  private hubUp = false;
+  private sweepAt = -1;
+  private slots: THREE.Mesh[] = [];
+  private riseAt = -1;
+  private flatDown = qx(180);
+  // animation clock in seconds; timeScale < 1 gives slow motion (preview capture)
+  private clock = 0;
+  private lastReal = -1;
+  timeScale = 1;
   private winSeat = 0;
   private game: Game | null = null;
   private uiState: UIState | null = null;
@@ -219,14 +242,53 @@ export class Table3D {
     this.consoleTex = new THREE.CanvasTexture(this.consoleCanvas);
     this.consoleTex.colorSpace = THREE.SRGBColorSpace;
     this.consoleTex.anisotropy = 8;
-    const cons = new THREE.Mesh(new RoundedBoxGeometry(BOX * 2, 0.4, BOX * 2, 3, 0.16), this.woodMat);
-    cons.position.y = 0.2;
-    cons.castShadow = true; cons.receiveShadow = true;
-    this.scene.add(cons);
-    const top = new THREE.Mesh(new THREE.PlaneGeometry(BOX * 2 - 0.3, BOX * 2 - 0.3), new THREE.MeshStandardMaterial({ map: this.consoleTex, roughness: 0.35, metalness: 0.1, transparent: true }));
+    // round hub: a wooden disc with the console face on top, on a dark column, over a dark hole
+    const hole = new THREE.Mesh(new THREE.CircleGeometry(HUB_R + 0.14, 64), new THREE.MeshStandardMaterial({ color: 0x0b0806, roughness: 0.9 }));
+    hole.rotation.x = -Math.PI / 2;
+    hole.position.y = 0.008;
+    hole.receiveShadow = true;
+    this.scene.add(hole);
+    const glowC = document.createElement('canvas');
+    glowC.width = glowC.height = 128;
+    const gx = glowC.getContext('2d')!;
+    const gg = gx.createRadialGradient(64, 64, 40, 64, 64, 64);
+    gg.addColorStop(0, 'rgba(255,200,120,0)'); gg.addColorStop(0.55, 'rgba(255,200,120,.9)'); gg.addColorStop(1, 'rgba(255,200,120,0)');
+    gx.fillStyle = gg; gx.fillRect(0, 0, 128, 128);
+    this.hubGlow = new THREE.Mesh(new THREE.PlaneGeometry((HUB_R + 1.1) * 2, (HUB_R + 1.1) * 2), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(glowC), transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+    this.hubGlow.rotation.x = -Math.PI / 2;
+    this.hubGlow.position.y = 0.014;
+    this.scene.add(this.hubGlow);
+    const column = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.05, 2.4, 32), new THREE.MeshStandardMaterial({ color: 0x2a2420, roughness: 0.5, metalness: 0.4 }));
+    column.position.y = -1.2;
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(HUB_R, HUB_R, 0.4, 72), this.woodMat);
+    disc.position.y = 0.2;
+    disc.castShadow = true; disc.receiveShadow = true;
+    const rimRing = new THREE.Mesh(new THREE.TorusGeometry(HUB_R - 0.02, 0.05, 8, 72), new THREE.MeshPhysicalMaterial({ color: 0xd9ae55, metalness: 1, roughness: 0.3 }));
+    rimRing.rotation.x = Math.PI / 2;
+    rimRing.position.y = 0.4;
+    const top = new THREE.Mesh(new THREE.CircleGeometry(HUB_R - 0.08, 72), new THREE.MeshStandardMaterial({ map: this.consoleTex, roughness: 0.35, metalness: 0.1, transparent: true }));
     top.rotation.x = -Math.PI / 2;
     top.position.y = 0.405;
-    this.scene.add(top);
+    this.hub.add(column, disc, rimRing, top);
+    this.scene.add(this.hub);
+    // the slots the walls rise out of: a dark recessed slit along each wall line, hidden until a shuffle
+    const sc = document.createElement('canvas');
+    sc.width = 8; sc.height = 64;
+    const sx = sc.getContext('2d')!;
+    const sg = sx.createLinearGradient(0, 0, 0, 64);
+    sg.addColorStop(0, 'rgba(0,0,0,0)'); sg.addColorStop(0.18, 'rgba(0,0,0,.75)'); sg.addColorStop(0.5, 'rgba(0,0,0,.95)');
+    sg.addColorStop(0.82, 'rgba(0,0,0,.75)'); sg.addColorStop(1, 'rgba(0,0,0,0)');
+    sx.fillStyle = sg; sx.fillRect(0, 0, 8, 64);
+    const slotGeo = new THREE.PlaneGeometry(18 * 1.02 + 0.3, TL + 0.3);
+    slotGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < 4; i++) {
+      const m = new THREE.Mesh(slotGeo, new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(sc), color: 0x140c08, transparent: true, opacity: 0, depthWrite: false }));
+      m.position.copy(seatPos(i, -0.9, 0.012, WALL_R));
+      m.quaternion.copy(qYaw(i));
+      m.visible = false;
+      this.slots.push(m);
+      this.scene.add(m);
+    }
 
     // ---- tiles (bodies instanced, decals per tile)
     this.ivoryMat = new THREE.MeshPhysicalMaterial({ roughness: 0.3, clearcoat: 0.55, clearcoatRoughness: 0.22, sheen: 0.2 });
@@ -416,6 +478,7 @@ export class Table3D {
     this.order = [];
     this.marker.visible = false;
     this.winAt = -1;
+    this.labelLayer.style.visibility = '';
     ids.forEach(({ id, k }, i) => {
       const g = new THREE.Group();
       const face = new THREE.Mesh(this.faceGeo[k], this.faceMat);
@@ -426,7 +489,7 @@ export class Table3D {
       back.position.y = -TT / 2 - 0.004;
       g.add(face, back);
       this.scene.add(g);
-      const o: TileObj = { id, k, idx: i, g, face, back, halo: null, pose: null, anim: null, shown: true, slot: i, mine: false, can: false, glow: null, label: null, delay: 0 };
+      const o: TileObj = { id, k, idx: i, g, face, back, halo: null, pose: null, anim: null, sw: null, shown: true, slot: i, mine: false, can: false, glow: null, label: null, delay: 0 };
       const p = this.wallPose(i);
       g.position.copy(p.p); g.quaternion.copy(p.q);
       o.pose = p;
@@ -434,6 +497,38 @@ export class Table3D {
       this.order.push(o);
     });
     for (let i = ids.length; i < 144; i++) for (const im of [this.ivoryIM, this.backIM, this.ivoryRig, this.backRig]) im.setMatrixAt(i, this.zero);
+  }
+
+  /**
+   * End of a hand: the console sinks and every tile on the table slides into the centre hole.
+   * Returns how long it takes (ms).
+   */
+  sweep(): number {
+    this.marker.visible = false;
+    this.hubUp = true;
+    this.sweepAt = this.clock;
+    for (const o of this.order) {
+      if (o.g.parent !== this.scene) this.scene.attach(o.g);
+      const a = Math.random() * Math.PI * 2, r = Math.random() * (HUB_R - 0.9);
+      o.sw = { fp: o.g.position.clone(), fq: o.g.quaternion.clone(), fs: o.g.scale.x, to: new THREE.Vector3(Math.cos(a) * r, -1.6, Math.sin(a) * r), t0: this.clock + SWEEP.up + Math.random() * SWEEP.go };
+      o.anim = null;
+    }
+    this.labelLayer.style.visibility = 'hidden';
+    return Math.round(((SWEEP.up + SWEEP.go + SWEEP.dur + SWEEP.down) * 1000) / this.timeScale);
+  }
+
+  /**
+   * Start of a hand (call right after reset): the slots open and the four walls rise out of the felt,
+   * one side after another, then the slots close and the console comes back. Returns how long it takes (ms).
+   */
+  rise(): number {
+    this.hubUp = false;
+    this.sweepAt = -1;
+    this.riseAt = this.clock;
+    this.slots.forEach((m) => (m.visible = true));
+    // the badges must keep clear of the walls that are about to come up
+    if (this.game && this.uiState) { this.updateConsole(this.game, this.uiState); this.renderBadges(this.game, this.uiState); }
+    return Math.round((RISE_END * 1000) / this.timeScale);
   }
 
   /** Delay the next move of these tiles (deal). */
@@ -664,7 +759,7 @@ export class Table3D {
     const far = !cur || cur.rig !== pose.rig || dist > 1.5;
     o.anim = {
       fp: o.g.position.clone(), fq: o.g.quaternion.clone(), fs: o.g.scale.x,
-      t0: performance.now() / 1000 + o.delay,
+      t0: this.clock + o.delay,
       dur: far ? 0.42 : 0.16,
       lift: far ? Math.min(2.4, 0.5 + dist * 0.08) * (pose.rig ? 0.1 : 1) : 0,
       bounce: far && !pose.rig,
@@ -789,7 +884,7 @@ export class Table3D {
 
   // ------------------------------------------------------------ effects
   private celebrate(seat: number) {
-    this.winAt = performance.now() / 1000;
+    this.winAt = this.clock;
     this.winSeat = seat;
     const c = seat === 0 ? new THREE.Vector3(0, 2, 8) : seatPos(seat, 0, 1.5, HAND_R - 1);
     this.flare.position.copy(c).setY(4);
@@ -823,7 +918,10 @@ export class Table3D {
   }
 
   // ------------------------------------------------------------ per frame
-  private frame(now: number) {
+  private frame(real: number) {
+    if (this.lastReal >= 0) this.clock += Math.min(0.1, real - this.lastReal) * this.timeScale;
+    this.lastReal = real;
+    const now = this.clock;
     if (!document.body.classList.contains('ingame')) return;
     const cam = this.camera;
     // gentle camera sway, and a small lean toward the winner
@@ -839,6 +937,16 @@ export class Table3D {
 
     // tile animation
     for (const o of this.order) {
+      if (o.sw) {
+        // slide flat toward the hole under the lifted hub, then drop out of sight
+        const u = Math.max(0, Math.min(1, (now - o.sw.t0) / SWEEP.dur));
+        const slide = easeIO(Math.min(1, u / 0.7)), drop = Math.max(0, (u - 0.62) / 0.38);
+        o.g.position.set(o.sw.fp.x + (o.sw.to.x - o.sw.fp.x) * slide, 0, o.sw.fp.z + (o.sw.to.z - o.sw.fp.z) * slide);
+        o.g.position.y = (o.sw.fp.y + (TT / 2 - o.sw.fp.y) * Math.min(1, u * 2.5)) + (o.sw.to.y - TT / 2) * drop * drop;
+        o.g.quaternion.slerpQuaternions(o.sw.fq, this.flatDown, Math.min(1, u * 2.5));
+        o.g.scale.setScalar(o.sw.fs + (1 - o.sw.fs) * Math.min(1, u * 2.5));
+        continue;
+      }
       const a = o.anim, p = o.pose;
       if (!p) continue;
       if (a) {
@@ -869,6 +977,32 @@ export class Table3D {
         m.opacity = 0.65 + Math.sin(now * 5) * 0.3;
       } else if (o.halo) o.halo.visible = false;
     }
+    // auto-table
+    if (this.riseAt > 0) {
+      const t = now - this.riseAt;
+      if (t >= RISE_END) {
+        this.riseAt = -1;
+        this.slots.forEach((m) => (m.visible = false));
+      } else {
+        const op = t < 0 ? 0 : t < RISE.open ? t / RISE.open : t > RISE_END - RISE.close ? (RISE_END - t) / RISE.close : 1;
+        this.slots.forEach((m) => ((m.material as THREE.MeshBasicMaterial).opacity = 0.75 * Math.max(0, op)));
+        for (const o of this.order) {
+          if (o.anim) continue;
+          const side = Math.floor(Math.floor(o.slot / 2) / 18) % 4;
+          const u = Math.max(0, Math.min(1, (t - RISE.first - side * RISE.gap) / RISE.dur));
+          o.g.position.y = o.pose!.p.y - DROP * (1 - easeBack(u));
+        }
+      }
+    }
+    if (this.sweepAt > 0 && now - this.sweepAt > SWEEP.up + SWEEP.go + SWEEP.dur) this.hubUp = false;
+    this.hubY += ((this.hubUp ? HUB_LIFT : 0) - this.hubY) * 0.2;
+    if (Math.abs(this.hubY) < 1e-3) this.hubY = 0;
+    // shuffle inside the table: the hub hums (tiny shake) and a warm glow breathes around it
+    const st = this.riseAt > 0 ? now - this.riseAt : -1;
+    const hum = st >= 0 && st < RISE.first + RISE.gap * 3 ? Math.sin(Math.min(1, st / (RISE.first + RISE.gap * 3)) * Math.PI) : 0;
+    this.hub.position.set(Math.sin(now * 61) * 0.012 * hum, this.hubY + Math.sin(now * 47) * 0.01 * hum, Math.cos(now * 53) * 0.012 * hum);
+    this.hub.rotation.y = Math.sin(now * 37) * 0.006 * hum;
+    (this.hubGlow.material as THREE.MeshBasicMaterial).opacity = 0.35 * hum * (0.75 + 0.25 * Math.sin(now * 9));
     this.scene.updateMatrixWorld();
     // copy into the instanced bodies
     for (const o of this.order) {

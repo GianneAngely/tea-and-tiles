@@ -11,7 +11,7 @@ import { shanten, waits } from './engine/hand';
 import { playHand, type Agent, type GameEvent } from './engine/loop';
 import { hashString, toCounts, type Tile } from './engine/tiles';
 import { BACK_PATTERNS, spriteMarkup } from './render/tileArt';
-import { playMusic, setVolumes, sfx, unlockAudio } from './ui/audio';
+import { playMusic, rumble, setVolumes, sfx, unlockAudio } from './ui/audio';
 import { $, $$, esc, h, mini, wait } from './ui/dom';
 import { getLang, setLang, t, type Key } from './ui/i18n';
 import { AWARD_TILE, AWARDS, load, reset, save, todayKey, type AwardId, type Data, type SavedGame } from './ui/store';
@@ -365,6 +365,12 @@ function aiAgent(diff: Parameters<typeof makeAI>[0], my: number): Agent {
   };
 }
 
+let handsShown = 0; // hands dealt on this table since the game started (the first has nothing to sweep)
+/** Walls rising out of the table: on by default, off on Light graphics or with reduced motion. */
+function autoTableOn() {
+  return data.settings.autoTable && !(use3D && data.settings.quality === 'low') && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 function makeHook(my: number) {
   return async (e: GameEvent) => {
     await gate(my);
@@ -372,13 +378,20 @@ function makeHook(my: number) {
     ui.turn = g.turn;
     switch (e.t) {
       case 'deal': {
+        // auto-table: last hand's tiles slide into the middle, then the walls rise out of the felt
+        const auto = autoTableOn();
+        // fixed length (not scaled by game speed): the deal must not start before the walls are up
+        if (auto && handsShown > 0) { sfx('clack'); await wait(table.sweep()); await gate(my); }
         ui.reveal = false; ui.winner = null; ui.winTileId = null; ui.glow.clear(); ui.selected = null;
         const all: { id: number; k: number }[] = [];
         for (const pl of g.players) all.push(...pl.hand, ...pl.flowers);
         all.push(...g.wall);
         table.reset(all);
+        handsShown++;
         renderHud();
         sfx('shuffle');
+        // no draw() yet: the hands are already dealt in the model, the tiles must stay in the rising walls
+        if (auto) { rumble(); await wait(table.rise()); await gate(my); }
         await wait(60);
         // stagger the deal
         const order: number[] = [];
@@ -460,6 +473,7 @@ function newGame(opts: { saved?: SavedGame; daily?: boolean } = {}) {
   screen.className = '';
   document.body.classList.add('ingame');
   playMusic('game');
+  handsShown = 0;
   const s = data.settings;
   if (opts.daily) {
     const key = todayKey();
@@ -756,6 +770,7 @@ function openSettings(back?: () => void) {
     ${row(t('sfx'), `<input type="range" min="0" max="100" value="${Math.round(s.sfx * 100)}" data-r="sfx">`)}
     ${row(t('speed'), seg('speed', [['slow', t('slow')], ['normal', t('normal')], ['fast', t('fast')]], s.speed))}
     ${use3D ? row(t('quality'), seg('quality', [['low', t('qLow')], ['high', t('qHigh')]], s.quality)) : ''}
+    ${row(t('autoTable'), toggle('autoTable', s.autoTable))}
     <h3>${t('hints')}</h3>
     ${row(t('labels'), toggle('labels', s.labels))}
     ${row(t('autoHints'), toggle('autoHints', s.autoHints))}

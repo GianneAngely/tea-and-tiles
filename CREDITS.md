@@ -4,7 +4,7 @@ Tea & Tiles by Gianne Angely.
 
 ## Sound (all CC0 / public domain)
 
-- Tile clacks, deal, shuffle, draw: **Casino Audio** by Kenney (kenney.nl), CC0.
+- Tile clacks, deal, shuffle, draw: **Casino Audio** by Kenney (kenney.nl), CC0. The auto-table rumble is the same shuffle sound, slowed and low-passed in the game.
 - Menu clicks, select, back, confirm: **Interface Sounds** by Kenney (kenney.nl), CC0.
 - Win, fanfare, award and draw-game jingles: **Jingles** by Kenney (kenney.nl), CC0.
   (Kenney packs downloaded through OpenGameArt.org.)
