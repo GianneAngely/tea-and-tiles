@@ -85,8 +85,12 @@ export function webglAvailable() {
 }
 
 /** Seated friends behind the far hands in Seat view (seat 1 right, 2 across, 3 left). */
-const CAST: Record<number, { name: string; h: number }> = { 1: { name: 'ollie', h: 5.4 }, 2: { name: 'suzu', h: 5.2 }, 3: { name: 'pon', h: 5.2 } };
-const CAST_R = HAND_R + 1.7; // radial distance of a seated character (behind the standing hand)
+// seated friends: chibi size, just behind the table edge (lx: along their side, toward the far end for the side seats)
+const CAST: Record<number, { name: string; h: number; lx: number }> = { 1: { name: 'ollie', h: 3.7, lx: 6.5 }, 2: { name: 'suzu', h: 3.2, lx: 0 }, 3: { name: 'pon', h: 3.6, lx: -6.5 } };
+const CAST_R = FELT + RIM + 0.45; // radial distance: behind the rim, so the table edge hides the lower body
+const RIM_TOP = 0.48;
+/** Foot of a seated friend's sprite: a little below the rim top, so only the paws rest on the wood. */
+const castBase = (s: number, y = 0) => seatPos(s, CAST[s].lx, RIM_TOP - CAST[s].h * 0.1 + y, CAST_R);
 type CastObj = { sp: THREE.Sprite; idle: THREE.Texture; happy: THREE.Texture; shadow: THREE.Mesh; h: number; react: number; cheer: number };
 export type View = 'seat' | 'top';
 
@@ -450,15 +454,16 @@ export class Table3D {
       const idle = load('idle'), happy = load('happy');
       const mat = new THREE.SpriteMaterial({ map: idle, color: 0xf4ebe0, transparent: true, depthWrite: false, opacity: 0 });
       const sp = new THREE.Sprite(mat);
-      sp.center.set(0.5, 0.04);
+      sp.center.set(0.5, 0);
       sp.renderOrder = 1;
       sp.visible = false;
       this.scene.add(sp);
       const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: shadowTex, color: 0x000000, transparent: true, opacity: 0, depthWrite: false }));
       shadow.rotation.x = -Math.PI / 2;
       shadow.rotation.z = (s * Math.PI) / 2;
-      shadow.scale.set(6.5, 2.2, 1);
-      shadow.position.copy(seatPos(s, 0, 0.03, CAST_R - 0.4));
+      // contact shadow on the rim, under the paws
+      shadow.scale.set(c.h * 1.05, 1.0, 1);
+      shadow.position.copy(seatPos(s, c.lx, RIM_TOP + 0.01, FELT + RIM * 0.6));
       this.scene.add(shadow);
       this.cast.set(s, { sp, idle, happy, shadow, h: c.h, react: -9, cheer: 0 });
     }
@@ -736,12 +741,13 @@ export class Table3D {
     cam.aspect = W / H;
     const seatV = this.view === 'seat';
     const fovPrev = cam.fov;
-    cam.fov = seatV ? (land ? 40 : 54) : land ? 32 : 40;
+    cam.fov = seatV ? (land ? 50 : 54) : land ? 32 : 40;
     this.fovWant = cam.fov;
     cam.clearViewOffset();
     cam.updateProjectionMatrix();
     // hand rig: a strip of standing tiles in front of the camera
-    const D = 10;
+    // (Seat view: closer, so the low camera never sinks the hand into the table)
+    const D = this.view === 'seat' ? 4 : 10;
     const vh = 2 * D * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)), vw = vh * cam.aspect;
     const units = land ? 14 * 1.04 + 0.45 + 0.8 + 6 * 0.84 : 14 * 1.04 + 0.45;
     const sH = Math.min((vw * (land ? 0.94 : 0.97)) / units, (vh * (land ? 0.17 : 0.085)) / TL);
@@ -757,14 +763,17 @@ export class Table3D {
     let handTop = bottom + sH * TL * (land ? 1.08 : 2.05);
     const rigTopNdc = handTop / (vh / 2);
     // fit the table into the space above the hand
-    const elev = THREE.MathUtils.degToRad(seatV ? (land ? 25 : 50) : land ? 44 : 74);
+    // Seat view: 35° at 16:9, a little steeper on taller screens so the table fills them
+    let elev = THREE.MathUtils.degToRad(seatV ? (land ? Math.max(30, Math.min(44, 35 + (16 / 9 - W / H) * 30)) : 50) : land ? 44 : 74);
     // portrait: the near edge of the table may run under the hand; only far/side hands and my pond must show
     const pts = seatV ? [
       // Seat view: the three standing hands, the friends' heads behind them, and my pond in front of my hand
       new THREE.Vector3(-7.4, TL, -HAND_R), new THREE.Vector3(7.4, TL, -HAND_R),
-      new THREE.Vector3(HAND_R + 0.3, TL, -7.4), new THREE.Vector3(HAND_R + 0.3, 0, 6.5), new THREE.Vector3(-HAND_R - 0.3, TL, -7.4), new THREE.Vector3(-HAND_R - 0.3, 0, 6.5),
-      seatPos(2, 0, CAST[2].h * 0.97, CAST_R), seatPos(1, 0, CAST[1].h * 0.97, CAST_R), seatPos(3, 0, CAST[3].h * 0.97, CAST_R),
-      new THREE.Vector3(-3.2, 0, BOX + 5.4), new THREE.Vector3(3.2, 0, BOX + 5.4),
+      new THREE.Vector3(HAND_R + 0.3, TL, -7.4), new THREE.Vector3(HAND_R + 0.3, 0, -4), new THREE.Vector3(-HAND_R - 0.3, TL, -7.4), new THREE.Vector3(-HAND_R - 0.3, 0, -4),
+      castBase(2, CAST[2].h), castBase(1, CAST[1].h), castBase(3, CAST[3].h),
+      // the friends' sides too, so nobody is cut by the screen edge
+      castBase(1, CAST[1].h * 0.5).add(new THREE.Vector3(0.95, 0, 0)), castBase(3, CAST[3].h * 0.5).add(new THREE.Vector3(-0.95, 0, 0)),
+      new THREE.Vector3(-3.2, 0, BOX + 4.0), new THREE.Vector3(3.2, 0, BOX + 4.0),
     ] : !land ? [
       new THREE.Vector3(-7.5, TL, -HAND_R - 0.5), new THREE.Vector3(7.5, TL, -HAND_R - 0.5), new THREE.Vector3(0, 0, -HAND_R - 0.6),
       new THREE.Vector3(HAND_R + 0.4, TL, -7.5), new THREE.Vector3(HAND_R + 0.4, 0, 3), new THREE.Vector3(-HAND_R - 0.4, TL, -7.5), new THREE.Vector3(-HAND_R - 0.4, 0, 3),
@@ -787,12 +796,17 @@ export class Table3D {
       return true;
     };
     let best = { tz: 0, d: 200 };
-    for (let tz = -2; tz <= 6; tz += 0.25) {
-      let lo = 10, hi = 200;
-      if (!fits(tz, hi)) continue;
-      for (let i = 0; i < 26; i++) { const m = (lo + hi) / 2; if (fits(tz, m)) hi = m; else lo = m; }
-      if (hi < best.d) best = { tz, d: hi };
-    }
+    const closest = () => {
+      let b = { tz: 0, d: 200 };
+      for (let tz = -2; tz <= 8; tz += 0.25) {
+        let lo = 4, hi = 200;
+        if (!fits(tz, hi)) continue;
+        for (let i = 0; i < 26; i++) { const m = (lo + hi) / 2; if (fits(tz, m)) hi = m; else lo = m; }
+        if (hi < b.d) b = { tz, d: hi };
+      }
+      return b;
+    };
+    best = closest();
     // with that distance, centre the table between the top bar and the hand
     {
       const d = best.d * 1.02;
@@ -1012,7 +1026,7 @@ export class Table3D {
     if (this.view === 'seat' && c) {
       // beside the seated friend at shoulder height, on the side toward the middle of the screen
       const [x0, y0, x1, y1] = this.castBox(s)!;
-      const off = this.L.W < 1200 ? 44 : 96;
+      const off = this.L.W < 1200 ? 66 : 96;
       // portrait: little room at the sides, so above the head
       if (!this.L.land) return [(x0 + x1) / 2, y0 - 34];
       return [s === 1 ? x0 - off : x1 + off, y0 + (y1 - y0) * 0.2];
@@ -1029,16 +1043,16 @@ export class Table3D {
     this.camera.updateMatrixWorld();
     const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0);
     const up = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1);
-    const base = seatPos(s, 0, TL * 0.32, CAST_R), w = c.sp.scale.x * 0.8, h = c.sp.scale.y * 0.96;
+    const base = castBase(s), w = c.sp.scale.x * 0.8, h = c.sp.scale.y * 0.96;
     const pts = [[-1, 0], [1, 0], [-1, 1], [1, 1]].map(([a, b]) => base.clone().addScaledVector(right, (a * w) / 2).addScaledVector(up, b * h))
       .map((p) => p.project(this.camera)).map((v) => [(v.x + 1) / 2 * this.L.W, (1 - v.y) / 2 * this.L.H]);
     return [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
   }
 
-  private clampBadge(x: number, y: number): [number, number] {
+  private clampBadge(x: number, y: number, mini?: number[]): [number, number] {
     const L = this.L;
     const short = L.land && L.H < 500;
-    const mw = L.land && !short ? 92 : 30, mh = L.land && !short ? 34 : 40;
+    const [mw, mh] = mini ?? [L.land && !short ? 92 : 30, L.land && !short ? 34 : 40];
     x = Math.max(L.pad + mw, Math.min(L.W - L.pad - mw, x));
     y = Math.max(L.pad + mh + (L.land ? 0 : 52), Math.min(L.stripY - STRIP_H - L.pad - mh, y));
     return [x, y];
@@ -1090,9 +1104,10 @@ export class Table3D {
       const hw = b.offsetWidth / 2 + 6, hh = b.offsetHeight / 2 + 6;
       const [ax, ay] = this.anchor(s);
       // nearest spot to the seat anchor that covers no tile, pill or other badge
-      let best: [number, number] = this.clampBadge(ax, ay), bestCost = Infinity;
+      const m = b.classList.contains('mini') ? [hw - 6, hh - 6] : undefined;
+      let best: [number, number] = this.clampBadge(ax, ay, m), bestCost = Infinity;
       for (const [dx, dy] of this.badgeSteps) {
-        const [x, y] = this.clampBadge(ax + dx, ay + dy);
+        const [x, y] = this.clampBadge(ax + dx, ay + dy, m);
         let hit = 0;
         for (const a of avoid) {
           const ox = Math.min(x + hw, a[2]) - Math.max(x - hw, a[0]), oy = Math.min(y + hh, a[3]) - Math.max(y - hh, a[1]);
@@ -1198,10 +1213,10 @@ export class Table3D {
       // breathing bob + a hop after a call (reduced motion: still)
       const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
       const u = (now - c.react) / 0.55;
-      const hop = !calm && u >= 0 && u < 1 ? Math.sin(u * Math.PI) * 0.55 * (1 - u * 0.3) : 0;
+      const hop = !calm && u >= 0 && u < 1 ? Math.sin(u * Math.PI) * 0.4 * (1 - u * 0.3) : 0;
       const bob = calm ? 0 : Math.sin(now * 1.9 + s * 1.7) * 0.06;
-      const sink = (1 - this.castFade) * 1.2;
-      c.sp.position.copy(seatPos(s, 0, TL * 0.32 + bob + hop - sink + (won && !calm ? Math.abs(Math.sin(now * 5)) * 0.18 : 0), CAST_R));
+      const sink = (1 - this.castFade) * 1.6;
+      c.sp.position.copy(castBase(s, bob + hop - sink + (won && !calm ? Math.abs(Math.sin(now * 5)) * 0.18 : 0)));
       const br = calm ? 1 : 1 + Math.sin(now * 1.9 + s * 1.7) * 0.012;
       const img = m.map?.image as HTMLImageElement | undefined;
       const ar = img && img.width ? img.width / img.height : 1;

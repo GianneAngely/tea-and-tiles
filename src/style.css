@@ -128,12 +128,12 @@ body.ingame .badge { display: flex; }
 .port .badge .nm { display: none; }
 .port .badge .sc { font-size: 12px; text-align: center; padding-top: 2px; }
 .port .badge .wd { position: absolute; top: -6px; right: -8px; width: 20px; height: 20px; font-size: 11px; }
-.badge.mini { width: auto; height: auto; padding: 4px; gap: 0; flex-direction: column; border-radius: 18px; }
-.badge.mini .av { width: 34px; height: 34px; }
+.badge.mini { width: auto; height: auto; padding: 3px 8px 3px 3px; gap: 6px; border-radius: 20px; flex-direction: row; }
+.badge.mini .av { width: 30px; height: 30px; }
 .badge.mini .nm { display: none; }
-.badge.mini .sc { font-size: 12px; text-align: center; padding-top: 2px; }
-.badge.mini .wd { position: absolute; top: -6px; right: -8px; width: 20px; height: 20px; font-size: 11px; }
-.badge.mini.timer::before { left: 0; top: 0; margin-top: 0; width: 42px; height: 42px; -webkit-mask: radial-gradient(circle, transparent 17px, #000 18px); mask: radial-gradient(circle, transparent 17px, #000 18px); }
+.badge.mini .sc { font-size: 13px; }
+.badge.mini .wd { position: static; width: 20px; height: 20px; font-size: 11px; }
+.badge.mini.timer::before { left: -1px; width: 38px; height: 38px; margin-top: -19px; -webkit-mask: radial-gradient(circle, transparent 15px, #000 16px); mask: radial-gradient(circle, transparent 15px, #000 16px); }
 
 /* call bubbles */
 .bubble {
@@ -597,6 +597,11 @@ body.gl3d.short .badge .av { width: 34px; height: 34px; }
 body.gl3d.short .badge .nm { display: none; }
 body.gl3d.short .badge .sc { font-size: 12px; text-align: center; padding-top: 2px; }
 body.gl3d.short .badge .wd { position: absolute; top: -6px; right: -8px; width: 20px; height: 20px; font-size: 11px; }
+/* Seat view on a phone: friends' badges as short pills so they fit in the strip above the far hand */
+body.gl3d.short .badge.mini { flex-direction: row; padding: 3px 8px 3px 3px; gap: 6px; }
+body.gl3d.short .badge.mini .av { width: 28px; height: 28px; }
+body.gl3d.short .badge.mini .sc { padding-top: 0; }
+body.gl3d.short .badge.mini .wd { position: static; }
 
 /* hand over: the helper pills step aside for the reveal */
 body.reveal .helper-strip { visibility: hidden; }
