@@ -19,6 +19,23 @@ export interface UIState {
   /** online voice per seat: 0 no mic, 1 mic on, 2 speaking */
   talk?: number[];
   dealerSeat: number;
+  /** own hand, left to right, as the player arranged it (tile ids) */
+  order?: number[];
+  /** wall tile to draw by hand (glows, lifts, only pickable wall tile) */
+  drawId?: number | null;
+  /** discard that can be claimed (tap it for the choices) */
+  claimId?: number | null;
+  /** online turn timer: seat and seconds for the ring */
+  timer?: { seat: number; secs: number } | null;
+}
+
+/** Own hand in the player's order; the drawn tile keeps a small gap while it is still the rightmost. */
+export function ownHand(hand: { id: number; k: number }[], lastDrawId: number | null, order: number[] | undefined) {
+  const pos = new Map((order ?? []).map((id, i) => [id, i]));
+  const tiles = order ? [...hand].sort((a, b) => (pos.get(a.id) ?? 999 + a.k) - (pos.get(b.id) ?? 999 + b.k)) : [...hand];
+  if (!order && lastDrawId !== null) { const i = tiles.findIndex((x) => x.id === lastDrawId); if (i >= 0) tiles.push(...tiles.splice(i, 1)); }
+  const gapAt = lastDrawId !== null && tiles.length && tiles[tiles.length - 1].id === lastDrawId ? tiles.length - 1 : -1;
+  return { tiles, gapAt };
 }
 
 interface Place { x: number; y: number; rot: number; w: number; up: boolean; z: number; cls?: string; op?: number }
@@ -93,6 +110,8 @@ export class Table {
   L!: Layout;
   onTileClick: (id: number) => void = () => {};
   onTileHover: (id: number | null) => void = () => {};
+  onReorder: (id: number, to: number) => void = () => {};
+  onFlick: (id: number) => void = () => {};
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -207,9 +226,11 @@ export class Table {
         if (len > max) w *= max / len;
       }
       const h = w * 1.375;
-      const drawn = pl.lastDraw && pl.hand.length % 3 === 2 ? pl.lastDraw.id : null;
-      const hand = pl.hand.filter((x) => x.id !== drawn);
-      const order = drawn !== null ? [...hand, pl.lastDraw!] : hand;
+      const drawn0 = pl.lastDraw && pl.hand.length % 3 === 2 ? pl.lastDraw.id : null;
+      const own = s === 0 ? ownHand(pl.hand, drawn0, ui.order) : null;
+      const drawn = own ? (own.gapAt >= 0 ? drawn0 : null) : drawn0;
+      const hand = pl.hand.filter((x) => x.id !== drawn0);
+      const order = own ? own.tiles : drawn !== null ? [...hand, pl.lastDraw!] : hand;
       const gapDrawn = w * 0.35;
       const mw = human ? L.MW : w * 1.0;
       const meldTiles = pl.melds.reduce((a, m) => a + m.tiles.length, 0);
@@ -353,6 +374,7 @@ export class Table {
       b.classList.toggle('won', ui.winner === s);
       b.classList.toggle('mic', (ui.talk?.[s] ?? 0) > 0);
       b.classList.toggle('speaking', ui.talk?.[s] === 2);
+      if (b.classList.toggle('timer', ui.timer?.seat === s)) b.style.setProperty('--secs', String(ui.timer!.secs));
       b.innerHTML = `<div class="av" style="background-image:url(${ui.avatars[s]})"></div>` +
         `<div class="bd"><div class="nm">${ui.names[s]}</div><div class="sc">${pl.score.toLocaleString()}</div></div>` +
         `<div class="wd${g.dealer === s ? ' dealer' : ''}" title="${g.dealer === s ? t('dealer') : ''}">${glyphSVG(winds[g.seatWind(s)])}</div>`;

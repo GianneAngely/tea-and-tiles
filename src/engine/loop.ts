@@ -8,6 +8,8 @@ import type { Tile } from './tiles';
 export interface Agent {
   self(g: Game, p: number, opts: SelfOptions): Promise<SelfAction> | SelfAction;
   claim(g: Game, p: number, tile: Tile, from: number, opts: ClaimOptions): Promise<ClaimChoice> | ClaimChoice;
+  /** Optional: called before each draw from the wall (front, or the back end after a kong), e.g. to draw by hand. */
+  draw?(g: Game, p: number, fromBack: boolean): Promise<void> | void;
 }
 
 export type GameEvent =
@@ -34,6 +36,7 @@ export async function playHand(g: Game, agents: Agent[], hook: EventHook = () =>
   for (let guard = 0; guard < 1000; guard++) {
     g.turn = p;
     if (needDraw) {
+      if (agents[p].draw && g.wall.length > 0) await agents[p].draw!(g, p, fromBack);
       const { tile, flowers } = g.draw(p, fromBack);
       for (const f of flowers) await hook({ t: 'flower', p, tile: f });
       if (!tile) {

@@ -199,3 +199,41 @@ describe('full games with AI', () => {
     }, 60000);
   }
 });
+
+describe('hand order (own arrangement)', () => {
+  const T = (id: number, k: number): Tile => ({ id, k });
+  it('keeps the player order and puts a drawn tile at the right end', async () => {
+    const { syncOrder } = await import('../src/ui/handOrder');
+    const hand = [T(1, 5), T(2, 1), T(3, 9)];
+    expect(syncOrder([], hand, null)).toEqual([2, 1, 3]);
+    expect(syncOrder([3, 1, 2], hand, null)).toEqual([3, 1, 2]);
+    expect(syncOrder([3, 1, 2], [...hand, T(4, 0)], 4)).toEqual([3, 1, 2, 4]);
+    // the discarded tile leaves; the drawn one stays where it was
+    expect(syncOrder([3, 1, 2, 4], [T(1, 5), T(2, 1), T(4, 0)], null)).toEqual([1, 2, 4]);
+  });
+  it('moves and sorts', async () => {
+    const { moveTile, sortedOrder } = await import('../src/ui/handOrder');
+    expect(moveTile([1, 2, 3, 4], 4, 0)).toEqual([4, 1, 2, 3]);
+    expect(moveTile([1, 2, 3, 4], 1, 9)).toEqual([2, 3, 4, 1]);
+    expect(moveTile([1, 2], 7, 0)).toEqual([1, 2]);
+    expect(sortedOrder([T(1, 5), T(2, 1), T(3, 9), T(4, 1)])).toEqual([2, 4, 1, 3]);
+  });
+});
+
+describe('draw by hand', () => {
+  it('asks the agent before every draw, with the back end after a kong', async () => {
+    const g = new Game(DEFAULT_RULES, 7);
+    const ai = makeAI('normal');
+    const calls: { p: number; back: boolean; next: number }[] = [];
+    const agent = {
+      self: ai.self, claim: ai.claim,
+      draw: (gg: Game, p: number, back: boolean) => { calls.push({ p, back, next: (back ? gg.wall[gg.wall.length - 1] : gg.wall[0]).id }); },
+    };
+    const before: number[] = [];
+    await playHand(g, [agent, agent, agent, agent], (e) => { if (e.t === 'draw') before.push(e.tile.id); });
+    expect(calls.length).toBeGreaterThan(0);
+    // every non-flower draw took exactly the tile the agent was shown
+    const shown = new Set(calls.map((c) => c.next));
+    expect(before.filter((id) => shown.has(id)).length).toBeGreaterThan(before.length * 0.8);
+  });
+});

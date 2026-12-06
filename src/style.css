@@ -128,6 +128,12 @@ body.ingame .badge { display: flex; }
 .port .badge .nm { display: none; }
 .port .badge .sc { font-size: 12px; text-align: center; padding-top: 2px; }
 .port .badge .wd { position: absolute; top: -6px; right: -8px; width: 20px; height: 20px; font-size: 11px; }
+.badge.mini { width: auto; height: auto; padding: 4px; gap: 0; flex-direction: column; border-radius: 18px; }
+.badge.mini .av { width: 34px; height: 34px; }
+.badge.mini .nm { display: none; }
+.badge.mini .sc { font-size: 12px; text-align: center; padding-top: 2px; }
+.badge.mini .wd { position: absolute; top: -6px; right: -8px; width: 20px; height: 20px; font-size: 11px; }
+.badge.mini.timer::before { left: 0; top: 0; margin-top: 0; width: 42px; height: 42px; -webkit-mask: radial-gradient(circle, transparent 17px, #000 18px); mask: radial-gradient(circle, transparent 17px, #000 18px); }
 
 /* call bubbles */
 .bubble {
@@ -521,7 +527,7 @@ input[type=range] { width: 180px; accent-color: var(--accent); }
 .port .badge { width: 46px; }
 
 /* ------------------------------------------------ 3D table */
-#table canvas.gl { position: absolute; inset: 0; display: block; touch-action: manipulation; }
+#table canvas.gl { position: absolute; inset: 0; display: block; touch-action: none; }
 body.gl3d.ingame #scene { filter: saturate(.9) brightness(.62) blur(1.5px); transform: scale(1.03); }
 .lbls { position: absolute; inset: 0; pointer-events: none; z-index: 200; }
 .lbls .tl {
@@ -637,3 +643,23 @@ body.reveal .helper-strip { visibility: hidden; }
 .badge.speaking .av { box-shadow: 0 0 0 3px #3fae7a, 0 0 16px 4px rgba(63,174,122,.7); animation: talk .6s ease-in-out infinite alternate; }
 @keyframes talk { to { box-shadow: 0 0 0 4px #5fd39a, 0 0 22px 6px rgba(63,174,122,.85); } }
 @media (prefers-reduced-motion: reduce) { .badge.speaking .av { animation: none; } }
+
+/* online turn timer: a ring around the avatar that runs down */
+@property --tleft { syntax: '<number>'; inherits: false; initial-value: 1; }
+.badge.timer::before {
+  content: ''; position: absolute; left: 1px; top: 50%; width: 52px; height: 52px; margin-top: -26px; border-radius: 50%; pointer-events: none;
+  background: conic-gradient(#ffd76a calc(var(--tleft) * 360deg), rgba(255,255,255,.14) 0);
+  -webkit-mask: radial-gradient(circle, transparent 22px, #000 23px); mask: radial-gradient(circle, transparent 22px, #000 23px);
+  animation: tleft linear forwards; animation-duration: calc(var(--secs, 20) * 1s);
+}
+.port .badge.timer::before { left: 0; top: 0; margin-top: 0; width: 42px; height: 42px; -webkit-mask: radial-gradient(circle, transparent 17px, #000 18px); mask: radial-gradient(circle, transparent 17px, #000 18px); }
+@keyframes tleft { from { --tleft: 1; } to { --tleft: 0; } }
+
+/* claim choices next to the tapped discard */
+.claimpop {
+  position: absolute; z-index: 420; padding: 10px; border-radius: 18px; width: max-content; max-width: calc(100vw - 16px);
+  background: var(--paper); box-shadow: 0 14px 34px rgba(0,0,0,.4), inset 0 -3px 0 var(--line); animation: popin .18s ease-out;
+}
+.claimpop .act { min-width: 72px; height: 46px; font-size: 16px; padding: 0 14px; }
+@keyframes popin { from { opacity: 0; transform: translateY(8px) scale(.96); } }
+.act.discard { background: #c4553a; }

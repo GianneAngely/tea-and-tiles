@@ -13,10 +13,13 @@ export interface Settings {
   labels: boolean;
   autoHints: boolean;
   helper: boolean;
-  tapTwice: boolean;
+  tapOnce: boolean; // off: the first tap lifts a tile, a second tap discards it
+  autoDraw: boolean; // off: tap the glowing wall tile to draw
+  autoSort: boolean; // off: the hand stays the way the player arranged it
   quality: 'high' | 'low';
   autoTable: boolean; // walls rise out of the table at the start of each hand
   name?: string; // shown to friends in online rooms
+  view?: 'auto' | 'seat' | 'top'; // 3D camera: auto = Seat view in landscape, Top view in portrait
 }
 
 export interface Stats {
@@ -67,7 +70,9 @@ export function defaults(): Data {
       labels: true,
       autoHints: true,
       helper: true,
-      tapTwice: matchMedia('(pointer: coarse)').matches,
+      tapOnce: false,
+      autoDraw: false,
+      autoSort: false,
       quality: matchMedia('(pointer: coarse)').matches ? 'low' : 'high',
       autoTable: true,
     },

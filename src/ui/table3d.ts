@@ -12,7 +12,7 @@ import {
 } from '../render/tableTex';
 import { t, type Key } from './i18n';
 import type { Theme } from './theme';
-import type { Layout, UIState } from './table';
+import { ownHand, type Layout, type UIState } from './table';
 
 export const STRIP_H = 40;
 
@@ -51,6 +51,7 @@ interface TileObj {
   sw: { fp: THREE.Vector3; fq: THREE.Quaternion; fs: number; mp: THREE.Vector3; q1: THREE.Quaternion; pre: boolean; to: THREE.Vector3; t0: number; d: number } | null; // sweep into the hole
   mine: boolean;
   can: boolean;
+  tap: boolean; // pickable although not in my hand (the wall tile to draw, a claimable discard)
   glow: string | null;
   label: HTMLElement | null;
   delay: number;
@@ -83,11 +84,29 @@ export function webglAvailable() {
   } catch { return false; }
 }
 
+/** Seated friends behind the far hands in Seat view (seat 1 right, 2 across, 3 left). */
+const CAST: Record<number, { name: string; h: number }> = { 1: { name: 'ollie', h: 5.4 }, 2: { name: 'suzu', h: 5.2 }, 3: { name: 'pon', h: 5.2 } };
+const CAST_R = HAND_R + 1.7; // radial distance of a seated character (behind the standing hand)
+type CastObj = { sp: THREE.Sprite; idle: THREE.Texture; happy: THREE.Texture; shadow: THREE.Mesh; h: number; react: number; cheer: number };
+export type View = 'seat' | 'top';
+
 export class Table3D {
   root: HTMLElement;
+  /** camera: low behind my hand looking across ('seat') or high over the table ('top') */
+  view: View = 'top';
+  private cast = new Map<number, CastObj>();
+  private castFade = 0;
+  private fovWant = 32;
   L!: Layout;
   onTileClick: (id: number) => void = () => {};
   onTileHover: (id: number | null) => void = () => {};
+  /** a hand tile was dragged to a new place (index in the hand, left to right) */
+  onReorder: (id: number, to: number) => void = () => {};
+  /** a hand tile was flicked or dragged up toward the table */
+  onFlick: (id: number) => void = () => {};
+  /** hand tile being dragged sideways: rig x of the pointer */
+  private drag: { id: number; x: number; y: number; to: number } | null = null;
+  private press: { id: number; x0: number; y0: number; t0: number; mode: '' | 'move' | 'up' | 'pull'; pid: number } | null = null;
 
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
@@ -108,6 +127,8 @@ export class Table3D {
   private backGeo: THREE.PlaneGeometry;
   private haloGeo = new THREE.PlaneGeometry(1.55, 1.95);
   private haloTex: THREE.Texture;
+  /** soft light behind the wall tile to draw by hand */
+  private drawGlow!: THREE.Sprite;
   private ivoryOff = new THREE.Matrix4().makeTranslation(0, 0.14, 0);
   private backOff = new THREE.Matrix4().makeTranslation(0, -0.25, 0);
   private feltMat: THREE.MeshStandardMaterial;
@@ -243,7 +264,7 @@ export class Table3D {
       m.castShadow = true;
       this.scene.add(m);
     }
-    const body = new THREE.Mesh(new THREE.BoxGeometry(FELT * 2 + RIM * 2 - 0.3, 3, FELT * 2 + RIM * 2 - 0.3), new THREE.MeshStandardMaterial({ color: 0x1a110d, roughness: 0.8 }));
+    const body = new THREE.Mesh(new THREE.BoxGeometry(FELT * 2 + RIM * 2 - 0.3, 3, FELT * 2 + RIM * 2 - 0.3), new THREE.MeshStandardMaterial({ color: 0x2e1c13, roughness: 0.8 }));
     body.position.y = -1.55;
     this.scene.add(body);
 
@@ -328,6 +349,10 @@ export class Table3D {
     }
     this.backGeo = new THREE.PlaneGeometry(0.94, 1.26);
     this.haloTex = new THREE.CanvasTexture(glowSprite());
+    this.drawGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.haloTex, color: 0xffd76a, transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending }));
+    this.drawGlow.renderOrder = 2;
+    this.drawGlow.visible = false;
+    this.scene.add(this.drawGlow);
 
     // last-discard marker
     this.marker = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.42, 4), new THREE.MeshStandardMaterial({ color: 0xf1c24c, emissive: 0x8a5a10, roughness: 0.3, metalness: 0.4 }));
@@ -338,6 +363,7 @@ export class Table3D {
     // ---- props, ambience
     this.lanternLight = new THREE.PointLight(0xffa850, 0, 9, 1.4);
     this.buildProps();
+    this.buildCast();
     const dotTex = new THREE.CanvasTexture(softDot());
     const n = 140, pos = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) { pos[i * 3] = (Math.random() - 0.5) * 26; pos[i * 3 + 1] = Math.random() * 9 + 0.5; pos[i * 3 + 2] = (Math.random() - 0.5) * 26; }
@@ -357,13 +383,57 @@ export class Table3D {
     // ---- input
     const cv = r.domElement;
     cv.addEventListener('pointermove', (e) => {
-      if (e.pointerType !== 'mouse') return;
+      if (e.pointerType !== 'mouse' || this.press) return;
       const id = this.pick(e);
       cv.style.cursor = id !== null && this.tiles.get(id)?.can ? 'pointer' : '';
       if (id !== this.hoverId) { this.hoverId = id; this.onTileHover(id); }
     });
     cv.addEventListener('pointerleave', () => { this.hoverId = null; this.onTileHover(null); });
-    cv.addEventListener('click', (e) => { const id = this.pick(e); if (id !== null) this.onTileClick(id); });
+    // tap = click; drag a hand tile sideways to move it, up to discard; drag the glowing wall tile to draw it
+    cv.addEventListener('pointerdown', (e) => {
+      if (this.press || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      const id = this.pick(e);
+      if (id === null) return;
+      this.press = { id, x0: e.clientX, y0: e.clientY, t0: performance.now(), mode: '', pid: e.pointerId };
+      try { cv.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
+    });
+    cv.addEventListener('pointermove', (e) => {
+      const pr = this.press;
+      if (!pr || e.pointerId !== pr.pid) return;
+      const dx = e.clientX - pr.x0, dy = e.clientY - pr.y0;
+      const o = this.tiles.get(pr.id);
+      if (!o) return;
+      if (!pr.mode && Math.hypot(dx, dy) > 10) {
+        if (o.tap) pr.mode = 'pull';
+        else if (o.mine && o.pose?.rig) pr.mode = -dy > Math.abs(dx) * 1.2 && o.can ? 'up' : 'move';
+      }
+      if (pr.mode === 'move' || pr.mode === 'up') {
+        const R = this.rigInfo, rect = cv.getBoundingClientRect();
+        const x = ((e.clientX - rect.left) / rect.width - 0.5) * R.vw / this.rig.scale.x;
+        const y = (-dy / rect.height) * R.vh / this.rig.scale.y;
+        this.drag = { id: pr.id, x, y: pr.mode === 'up' ? Math.max(0, y) : Math.max(0, Math.min(y, TL * R.sH * 0.4)), to: this.drag?.to ?? -1 };
+        if (this.game && this.uiState) this.render(this.game, this.uiState);
+      }
+    });
+    const release = (e: PointerEvent, cancel = false) => {
+      const pr = this.press;
+      if (!pr || e.pointerId !== pr.pid) return;
+      this.press = null;
+      const drag = this.drag;
+      this.drag = null;
+      const dy = e.clientY - pr.y0, dt = performance.now() - pr.t0;
+      const o = this.tiles.get(pr.id);
+      if (cancel) { if (drag && this.game && this.uiState) this.render(this.game, this.uiState); return; }
+      if (!pr.mode) { this.onTileClick(pr.id); return; }
+      if (pr.mode === 'pull') { if (dy > 24 || Math.abs(e.clientX - pr.x0) > 24) this.onTileClick(pr.id); return; }
+      // flick: a quick or long pull upward over the table
+      const H = this.L.H;
+      if (o?.can && (dy < -H * 0.16 || (dy < -H * 0.06 && dt < 260)) && pr.mode === 'up') { this.onFlick(pr.id); return; }
+      if (drag && drag.to >= 0) this.onReorder(pr.id, drag.to);
+      else if (this.game && this.uiState) this.render(this.game, this.uiState);
+    };
+    cv.addEventListener('pointerup', (e) => release(e));
+    cv.addEventListener('pointercancel', (e) => release(e, true));
 
     this.setQuality('high');
     const loop = (now: number) => { this.frame(now / 1000); requestAnimationFrame(loop); };
@@ -371,6 +441,52 @@ export class Table3D {
   }
 
   // ------------------------------------------------------------ props
+  private buildCast() {
+    const loader = new THREE.TextureLoader();
+    const shadowTex = new THREE.CanvasTexture(softDot());
+    for (const [seat, c] of Object.entries(CAST)) {
+      const s = Number(seat);
+      const load = (k: string) => { const tx = loader.load(`art/seat_${c.name}_${k}.webp`, () => this.sizeCast()); tx.colorSpace = THREE.SRGBColorSpace; tx.anisotropy = 4; return tx; };
+      const idle = load('idle'), happy = load('happy');
+      const mat = new THREE.SpriteMaterial({ map: idle, color: 0xf4ebe0, transparent: true, depthWrite: false, opacity: 0 });
+      const sp = new THREE.Sprite(mat);
+      sp.center.set(0.5, 0.04);
+      sp.renderOrder = 1;
+      sp.visible = false;
+      this.scene.add(sp);
+      const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: shadowTex, color: 0x000000, transparent: true, opacity: 0, depthWrite: false }));
+      shadow.rotation.x = -Math.PI / 2;
+      shadow.rotation.z = (s * Math.PI) / 2;
+      shadow.scale.set(6.5, 2.2, 1);
+      shadow.position.copy(seatPos(s, 0, 0.03, CAST_R - 0.4));
+      this.scene.add(shadow);
+      this.cast.set(s, { sp, idle, happy, shadow, h: c.h, react: -9, cheer: 0 });
+    }
+  }
+
+  private sizeCast() {
+    for (const c of this.cast.values()) {
+      const img = (c.sp.material.map?.image as HTMLImageElement | undefined);
+      const ar = img && img.width ? img.width / img.height : 1;
+      c.sp.scale.set(c.h * ar, c.h, 1);
+    }
+  }
+
+  /** A seated friend reacts: a quick bounce, and the happy face for a moment (or for good on a win). */
+  react(seat: number, happy = false) {
+    const c = this.cast.get(seat);
+    if (!c) return;
+    c.react = this.clock;
+    if (happy) c.cheer = this.clock + 1.4;
+  }
+
+  /** Switch camera; the move is tweened by the per-frame camera lerp. */
+  setView(v: View) {
+    if (v === this.view) return;
+    this.view = v;
+    this.resize(this.L.W, this.L.H, true);
+  }
+
   private buildProps() {
     const s = this.scene;
     const ceramic = new THREE.MeshPhysicalMaterial({ color: 0xe9efe6, roughness: 0.18, clearcoat: 1, clearcoatRoughness: 0.08 });
@@ -499,7 +615,7 @@ export class Table3D {
       back.position.y = -TT / 2 - 0.004;
       g.add(face, back);
       this.scene.add(g);
-      const o: TileObj = { id, k, idx: i, g, face, back, halo: null, pose: null, anim: null, sw: null, shown: true, slot: i, mine: false, can: false, glow: null, label: null, delay: 0 };
+      const o: TileObj = { id, k, idx: i, g, face, back, halo: null, pose: null, anim: null, sw: null, shown: true, slot: i, mine: false, can: false, tap: false, glow: null, label: null, delay: 0 };
       const p = this.wallPose(i);
       g.position.copy(p.p); g.quaternion.copy(p.q);
       o.pose = p;
@@ -611,14 +727,17 @@ export class Table3D {
     return { p: seatPos(s, lx, TL / 2, lr), q: qYaw(s).multiply(qx(90)), s: 1, rig: false };
   }
 
-  resize(W: number, H: number) {
+  resize(W: number, H: number, tween = false) {
     this.renderer.setSize(W, H, false);
     this.renderer.domElement.style.width = `${W}px`;
     this.renderer.domElement.style.height = `${H}px`;
     const land = W / H > 1.12;
     const cam = this.camera;
     cam.aspect = W / H;
-    cam.fov = land ? 32 : 40;
+    const seatV = this.view === 'seat';
+    const fovPrev = cam.fov;
+    cam.fov = seatV ? (land ? 40 : 54) : land ? 32 : 40;
+    this.fovWant = cam.fov;
     cam.clearViewOffset();
     cam.updateProjectionMatrix();
     // hand rig: a strip of standing tiles in front of the camera
@@ -638,9 +757,15 @@ export class Table3D {
     let handTop = bottom + sH * TL * (land ? 1.08 : 2.05);
     const rigTopNdc = handTop / (vh / 2);
     // fit the table into the space above the hand
-    const elev = THREE.MathUtils.degToRad(land ? 44 : 74);
+    const elev = THREE.MathUtils.degToRad(seatV ? (land ? 25 : 50) : land ? 44 : 74);
     // portrait: the near edge of the table may run under the hand; only far/side hands and my pond must show
-    const pts = !land ? [
+    const pts = seatV ? [
+      // Seat view: the three standing hands, the friends' heads behind them, and my pond in front of my hand
+      new THREE.Vector3(-7.4, TL, -HAND_R), new THREE.Vector3(7.4, TL, -HAND_R),
+      new THREE.Vector3(HAND_R + 0.3, TL, -7.4), new THREE.Vector3(HAND_R + 0.3, 0, 6.5), new THREE.Vector3(-HAND_R - 0.3, TL, -7.4), new THREE.Vector3(-HAND_R - 0.3, 0, 6.5),
+      seatPos(2, 0, CAST[2].h * 0.97, CAST_R), seatPos(1, 0, CAST[1].h * 0.97, CAST_R), seatPos(3, 0, CAST[3].h * 0.97, CAST_R),
+      new THREE.Vector3(-3.2, 0, BOX + 5.4), new THREE.Vector3(3.2, 0, BOX + 5.4),
+    ] : !land ? [
       new THREE.Vector3(-7.5, TL, -HAND_R - 0.5), new THREE.Vector3(7.5, TL, -HAND_R - 0.5), new THREE.Vector3(0, 0, -HAND_R - 0.6),
       new THREE.Vector3(HAND_R + 0.4, TL, -7.5), new THREE.Vector3(HAND_R + 0.4, 0, 3), new THREE.Vector3(-HAND_R - 0.4, TL, -7.5), new THREE.Vector3(-HAND_R - 0.4, 0, 3),
       new THREE.Vector3(-3, 0, BOX + 5.6), new THREE.Vector3(3, 0, BOX + 5.6),
@@ -649,7 +774,7 @@ export class Table3D {
       new THREE.Vector3(HAND_R + 0.5, TL, -8), new THREE.Vector3(HAND_R + 0.5, TL, 8), new THREE.Vector3(-HAND_R - 0.5, TL, -8), new THREE.Vector3(-HAND_R - 0.5, TL, 8),
       new THREE.Vector3(-WALL_R, 0, WALL_R + 0.9), new THREE.Vector3(WALL_R, 0, WALL_R + 0.9),
     ];
-    const topLim = land ? 0.9 : 0.84;
+    const topLim = seatV ? (land ? 0.93 : 0.8) : land ? 0.9 : 0.84;
     const fits = (tz: number, d: number) => {
       const look = new THREE.Vector3(0, 0, tz);
       cam.position.set(0, Math.sin(elev) * d, tz + Math.cos(elev) * d);
@@ -682,7 +807,9 @@ export class Table3D {
     }
     this.camBase.look.set(0, 0, best.tz);
     this.camBase.pos.set(0, Math.sin(elev) * best.d, best.tz + Math.cos(elev) * best.d);
-    this.camCur.pos.copy(this.camBase.pos); this.camCur.look.copy(this.camBase.look);
+    if (!tween) {
+      this.camCur.pos.copy(this.camBase.pos); this.camCur.look.copy(this.camBase.look);
+    }
     cam.position.copy(this.camBase.pos); cam.lookAt(this.camBase.look); cam.updateMatrixWorld(true);
     this.spot.shadow.camera.far = best.d + 30;
 
@@ -717,8 +844,16 @@ export class Table3D {
     document.body.classList.toggle('land', land);
     document.body.classList.toggle('port', !land);
     document.body.classList.toggle('short', land && H < 500);
+    if (tween) {
+      // keep showing the old framing; the frame loop eases position, look and fov to the new one
+      cam.fov = fovPrev;
+      cam.updateProjectionMatrix();
+      this.tweenCam = true;
+    }
     if (this.game && this.uiState) this.render(this.game, this.uiState);
   }
+
+  private tweenCam = false;
 
   render(g: Game, ui: UIState) {
     this.game = g; this.uiState = ui;
@@ -728,6 +863,8 @@ export class Table3D {
       if (!o) return;
       seen.add(id);
       o.mine = !!o2.mine; o.can = !!o2.can; o.glow = o2.glow ?? null;
+      o.tap = id === ui.claimId;
+      if (o.tap) o.glow = 'glow';
       this.target(o, pose);
     };
     const R = this.rigInfo;
@@ -738,9 +875,11 @@ export class Table3D {
     for (let s = 0; s < 4; s++) {
       const pl = g.players[s];
       const human = s === 0;
-      const drawn = pl.lastDraw && pl.hand.length % 3 === 2 ? pl.lastDraw.id : null;
-      const hand = pl.hand.filter((x) => x.id !== drawn);
-      const order = drawn !== null ? [...hand, pl.lastDraw!] : hand;
+      const drawn0 = pl.lastDraw && pl.hand.length % 3 === 2 ? pl.lastDraw.id : null;
+      const own = human ? ownHand(pl.hand, drawn0, ui.order) : null;
+      const drawn = own ? (own.gapAt >= 0 ? drawn0 : null) : drawn0;
+      const hand = pl.hand.filter((x) => x.id !== drawn0);
+      let order = own ? own.tiles : drawn !== null ? [...hand, pl.lastDraw!] : hand;
       if (human) {
         const sc = R.sH, step = 1.04 * sc, gap = 0.45 * sc;
         const ms = sc * 0.8, mstep = 1.0 * ms;
@@ -749,12 +888,24 @@ export class Table3D {
         const handW = order.length * step + (drawn !== null ? gap : 0);
         const total = R.land && meldN ? handW + 0.8 * sc + meldW : handW;
         let x = -total / 2;
+        // a tile being dragged follows the pointer; the others slide apart where it would land
+        const dr = this.drag && order.some((tl) => tl.id === this.drag!.id) ? this.drag : null;
+        if (dr) {
+          const rest = order.filter((tl) => tl.id !== dr.id);
+          const to = Math.max(0, Math.min(rest.length, Math.round((dr.x - (-total / 2 + step / 2)) / step)));
+          dr.to = to;
+          const moving = order.find((tl) => tl.id === dr.id)!;
+          rest.splice(to, 0, moving);
+          order = rest;
+        }
+        const gapHere = dr ? -1 : drawn !== null ? order.length - 1 : -1;
         order.forEach((tl, i) => {
-          if (drawn !== null && i === order.length - 1) x += gap;
+          if (i === gapHere) x += gap;
           let yb = R.bottom;
           if (ui.selected === tl.id) yb += TL * sc * 0.2;
           if (ui.winner === 0 && ui.reveal) yb += TL * sc * 0.08;
-          set(tl.id, rigPose(x + step / 2, yb, sc), { mine: true, can: ui.canDiscard, glow: glowOf(tl.id) });
+          const pose = dr && dr.id === tl.id ? rigPose(dr.x, R.bottom + dr.y + TL * sc * 0.12, sc * 1.06) : rigPose(x + step / 2, yb, sc);
+          set(tl.id, pose, { mine: true, can: ui.canDiscard, glow: glowOf(tl.id) });
           x += step;
         });
         // own melds: same row on the right (landscape) or a row above, right aligned (portrait)
@@ -805,7 +956,16 @@ export class Table3D {
       });
     }
     // everything else stays in the wall
-    for (const o of this.order) if (!seen.has(o.id)) { o.mine = o.can = false; o.glow = null; this.target(o, this.wallPose(o.slot)); }
+    for (const o of this.order) {
+      if (seen.has(o.id)) continue;
+      o.mine = o.can = false;
+      o.tap = o.id === ui.drawId;
+      o.glow = o.tap ? 'glow' : null;
+      const p = this.wallPose(o.slot);
+      // the tile to draw by hand lifts out of the wall a little
+      if (o.tap) p.p.y += TT * 1.5;
+      this.target(o, p);
+    }
     // hide wall tiles already drawn: any tile with no place is in g.wall, so nothing to hide
     this.lastDiscardId = g.lastDiscard?.tile.id ?? null;
     if (ui.winner !== null && ui.reveal && this.winAt < 0) this.celebrate(ui.winner);
@@ -848,9 +1008,31 @@ export class Table3D {
   }
 
   private anchor(s: number): [number, number] {
+    const c = this.cast.get(s);
+    if (this.view === 'seat' && c) {
+      // beside the seated friend at shoulder height, on the side toward the middle of the screen
+      const [x0, y0, x1, y1] = this.castBox(s)!;
+      const off = this.L.W < 1200 ? 44 : 96;
+      // portrait: little room at the sides, so above the head
+      if (!this.L.land) return [(x0 + x1) / 2, y0 - 34];
+      return [s === 1 ? x0 - off : x1 + off, y0 + (y1 - y0) * 0.2];
+    }
     // far seats sit just beyond the far rim so they never cover the far hands or the props
     const v = (s === 2 || s === 3 ? seatPos(s, -11.6, 0.5, 12.6).setZ(-FELT - RIM - 2.2) : seatPos(s, -11.6, 0.5, 12.6)).project(this.camera);
     return [(v.x + 1) / 2 * this.L.W, (1 - v.y) / 2 * this.L.H];
+  }
+
+  /** Screen box of a seated friend (badges keep off faces). */
+  private castBox(s: number): number[] | null {
+    const c = this.cast.get(s);
+    if (!c) return null;
+    this.camera.updateMatrixWorld();
+    const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1);
+    const base = seatPos(s, 0, TL * 0.32, CAST_R), w = c.sp.scale.x * 0.8, h = c.sp.scale.y * 0.96;
+    const pts = [[-1, 0], [1, 0], [-1, 1], [1, 1]].map(([a, b]) => base.clone().addScaledVector(right, (a * w) / 2).addScaledVector(up, b * h))
+      .map((p) => p.project(this.camera)).map((v) => [(v.x + 1) / 2 * this.L.W, (1 - v.y) / 2 * this.L.H]);
+    return [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
   }
 
   private clampBadge(x: number, y: number): [number, number] {
@@ -885,7 +1067,8 @@ export class Table3D {
   private renderBadges(g: Game, ui: UIState) {
     const winds = '東南西北';
     const avoid = this.tileBoxes();
-    for (const sel of ['.helper-strip', '.actionbar > *']) {
+    if (this.view === 'seat') for (const s of [1, 2, 3]) { const b = this.castBox(s); if (b) avoid.push(b); }
+    for (const sel of ['.helper-strip', '.actionbar > *', '.hud .ib']) {
       document.querySelectorAll<HTMLElement>(sel).forEach((el) => {
         const r = el.getBoundingClientRect(), t0 = this.root.getBoundingClientRect();
         if (r.width) avoid.push([r.left - t0.left, r.top - t0.top, r.right - t0.left, r.bottom - t0.top]);
@@ -898,6 +1081,9 @@ export class Table3D {
       b.classList.toggle('won', ui.winner === s);
       b.classList.toggle('mic', (ui.talk?.[s] ?? 0) > 0);
       b.classList.toggle('speaking', ui.talk?.[s] === 2);
+      // Seat view on smaller screens: compact badges so they fit beside the seated friends
+      b.classList.toggle('mini', this.view === 'seat' && s > 0 && this.L.land && this.L.W < 1200);
+      if (b.classList.toggle('timer', ui.timer?.seat === s)) b.style.setProperty('--secs', String(ui.timer!.secs));
       b.innerHTML = `<div class="av" style="background-image:url(${ui.avatars[s]})"></div>` +
         `<div class="bd"><div class="nm">${ui.names[s]}</div><div class="sc">${pl.score.toLocaleString()}</div></div>` +
         `<div class="wd${g.dealer === s ? ' dealer' : ''}" title="${g.dealer === s ? t('dealer') : ''}">${glyphSVG(winds[g.seatWind(s)])}</div>`;
@@ -931,7 +1117,8 @@ export class Table3D {
   screenOf(id: number): [number, number] | null {
     const o = this.tiles.get(id);
     if (!o) return null;
-    const v = new THREE.Vector3().setFromMatrixPosition(o.g.matrixWorld).project(this.camera);
+    // where the tile is going (a discard may still be in the air)
+    const v = (o.pose && !o.pose.rig ? o.pose.p.clone() : new THREE.Vector3().setFromMatrixPosition(o.g.matrixWorld)).project(this.camera);
     return [(v.x + 1) / 2 * this.L.W, (1 - v.y) / 2 * this.L.H];
   }
 
@@ -979,14 +1166,52 @@ export class Table3D {
     const hits = this.ray.intersectObjects(ims, false);
     for (const h of hits) {
       const o = this.order[h.instanceId ?? -1];
-      if (o && o.mine) return o.id;
+      if (o && (o.mine || o.tap)) return o.id;
+    }
+    // small tiles far away (the wall tile to draw, a claimable discard): a finger-sized hit area
+    const px = e.clientX - rect.left, py = e.clientY - rect.top;
+    for (const o of this.order) {
+      if (!o.tap) continue;
+      const at = this.screenOf(o.id);
+      if (at && Math.hypot(at[0] - px, at[1] - py) < 34) return o.id;
     }
     return null;
   }
 
   // ------------------------------------------------------------ per frame
+  /** Seated friends: fade in Seat view, breathe, bounce on a call, cheer on a win. */
+  private frameCast(now: number) {
+    const want = this.view === 'seat' ? 1 : 0;
+    this.castFade += (want - this.castFade) * 0.08;
+    const ui = this.uiState;
+    for (const [s, c] of this.cast) {
+      const m = c.sp.material;
+      c.sp.visible = this.castFade > 0.01;
+      (c.shadow.material as THREE.MeshBasicMaterial).opacity = 0.32 * this.castFade;
+      c.shadow.visible = c.sp.visible;
+      if (!c.sp.visible) continue;
+      m.opacity = Math.min(1, this.castFade * 1.2);
+      const won = !!ui && ui.reveal && ui.winner === s;
+      const happy = won || now < c.cheer;
+      const tex = happy ? c.happy : c.idle;
+      if (m.map !== tex) { m.map = tex; m.needsUpdate = true; this.sizeCast(); }
+      // breathing bob + a hop after a call (reduced motion: still)
+      const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const u = (now - c.react) / 0.55;
+      const hop = !calm && u >= 0 && u < 1 ? Math.sin(u * Math.PI) * 0.55 * (1 - u * 0.3) : 0;
+      const bob = calm ? 0 : Math.sin(now * 1.9 + s * 1.7) * 0.06;
+      const sink = (1 - this.castFade) * 1.2;
+      c.sp.position.copy(seatPos(s, 0, TL * 0.32 + bob + hop - sink + (won && !calm ? Math.abs(Math.sin(now * 5)) * 0.18 : 0), CAST_R));
+      const br = calm ? 1 : 1 + Math.sin(now * 1.9 + s * 1.7) * 0.012;
+      const img = m.map?.image as HTMLImageElement | undefined;
+      const ar = img && img.width ? img.width / img.height : 1;
+      c.sp.scale.set(c.h * ar * (2 - br), c.h * br, 1);
+    }
+  }
+
   private frame(real: number) {
-    if (this.lastReal >= 0) this.clock += Math.min(0.1, real - this.lastReal) * this.timeScale;
+    const dtReal = this.lastReal >= 0 ? Math.min(0.1, real - this.lastReal) : 0;
+    this.clock += dtReal * this.timeScale;
     this.lastReal = real;
     const now = this.clock;
     if (!document.body.classList.contains('ingame')) return;
@@ -997,10 +1222,28 @@ export class Table3D {
     const toward = this.winAt > 0 ? (this.winSeat === 0 ? new THREE.Vector3(0, 0, 2) : seatPos(this.winSeat, 0, 0, 3)) : new THREE.Vector3();
     const wantPos = this.camBase.pos.clone().add(new THREE.Vector3(sway, Math.sin(now * 0.17) * 0.08, 0)).addScaledVector(toward, 0.35 * wt);
     const wantLook = this.camBase.look.clone().addScaledVector(toward, 0.25 * wt);
-    this.camCur.pos.lerp(wantPos, 0.06);
-    this.camCur.look.lerp(wantLook, 0.06);
+    // frame-rate independent ease (same feel as 0.075 / 0.06 per frame at 60 fps)
+    const k = 1 - Math.exp(-dtReal * (this.tweenCam ? 4.7 : 3.7));
+    this.camCur.pos.lerp(wantPos, k);
+    this.camCur.look.lerp(wantLook, k);
     cam.position.copy(this.camCur.pos);
     cam.lookAt(this.camCur.look);
+    if (Math.abs(cam.fov - this.fovWant) > 0.01) { cam.fov += (this.fovWant - cam.fov) * k; cam.updateProjectionMatrix(); }
+    if (this.tweenCam && this.camCur.pos.distanceTo(wantPos) < 0.05 && Math.abs(cam.fov - this.fovWant) < 0.05) {
+      this.tweenCam = false;
+      if (this.game && this.uiState) this.renderBadges(this.game, this.uiState);
+    }
+    this.frameCast(now);
+    {
+      const o = this.uiState?.drawId != null ? this.tiles.get(this.uiState.drawId) : undefined;
+      this.drawGlow.visible = !!o && !o.anim;
+      if (o && !o.anim) {
+        this.drawGlow.position.copy(o.g.position);
+        const p = 0.5 + 0.5 * Math.sin(now * 5);
+        this.drawGlow.scale.setScalar(2.6 + p * 0.5);
+        this.drawGlow.material.opacity = 0.55 + p * 0.35;
+      }
+    }
 
     // tile animation
     for (const o of this.order) {
@@ -1043,7 +1286,7 @@ export class Table3D {
       // highlight halo
       if (o.glow) {
         if (!o.halo) {
-          o.halo = new THREE.Mesh(this.haloGeo, new THREE.MeshBasicMaterial({ map: this.haloTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+          o.halo = new THREE.Mesh(this.haloGeo, new THREE.MeshBasicMaterial({ map: this.haloTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
           o.halo.rotation.x = Math.PI / 2;
           o.halo.position.y = -TT / 2 - 0.03;
           o.g.add(o.halo);

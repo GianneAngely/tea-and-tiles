@@ -17,7 +17,8 @@ import { $, $$, esc, h, mini, wait } from './ui/dom';
 import { getLang, setLang, t, type Key } from './ui/i18n';
 import { AWARD_TILE, AWARDS, load, reset, save, todayKey, type AwardId, type Data, type SavedGame } from './ui/store';
 import { STRIP_H, Table, type UIState } from './ui/table';
-import { Table3D, webglAvailable } from './ui/table3d';
+import { Table3D, webglAvailable, type View as CamView } from './ui/table3d';
+import { moveTile, sortedOrder, syncOrder } from './ui/handOrder';
 import { cleanCode, Room } from './net/room';
 import { applyView, eventFor, IdMap, resultFor, viewFor, type View } from './net/view';
 import { applyTheme, BACK_SWATCHES, CLOTH_PATTERNS, FACE_SWATCHES, FELT_SWATCHES, PRESETS, SCENES, type Theme } from './ui/theme';
@@ -51,6 +52,7 @@ const names = () => {
 const ui: UIState = {
   selected: null, canDiscard: false, glow: new Set(), hintId: null, reveal: false, winner: null, winTileId: null,
   labels: data.settings.labels, turn: null, names: names(), avatars: AVATARS, dealerSeat: 0,
+  order: [], drawId: null, claimId: null, timer: null,
 };
 
 let game: Game | null = null;
@@ -84,8 +86,16 @@ function applyLook() {
   document.body.classList.toggle('labels', data.settings.labels);
 }
 
+/** Camera for the 3D table: the player's choice, or Seat view in landscape and Top view in portrait. */
+function wantView(): CamView {
+  const v = data.settings.view ?? 'auto';
+  if (v === 'seat' || v === 'top') return v;
+  return innerWidth / innerHeight > 1.12 ? 'seat' : 'top';
+}
+
 function layout() {
   const W = window.innerWidth, H = window.innerHeight;
+  if (table instanceof Table3D) table.view = wantView();
   table.resize(W, H);
   document.documentElement.style.setProperty('--vh', `${H}px`);
   if (game) table.render(game, ui);
@@ -162,11 +172,13 @@ function renderHud() {
   hud.innerHTML = `
     <button class="ib hb-menu" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
     <div class="hb-right">
+      ${use3D ? `<button class="ib hb-view" aria-label="${t('viewToggle')}" title="${t((table as Table3D).view === 'seat' ? 'viewTop' : 'viewSeat')}"><svg viewBox="0 0 24 24">${(table as Table3D).view === 'seat' ? '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 12h16M12 4v16"/>' : '<path d="M3 17l5-7 4 4 3-3 6 6"/><circle cx="7" cy="7" r="2"/>'}</svg></button>` : ''}
       ${room ? `<button class="ib hb-mic${room.mic ? ' on' : ''}" aria-label="${t('mic')}" aria-pressed="${!!room.mic}">${micSVG(!!room.mic)}</button>` : ''}
       <button class="ib hb-full" aria-label="${t('fullscreen')}"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
     </div>
     <div class="helper-strip">
       <button class="chip hb-hint" aria-label="${t('hintBtn')}"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3z"/></svg><span>${t('hintBtn')}</span></button>
+      <button class="chip hb-sort" aria-label="${t('sortBtn')}">${SORT_SVG}<span>${t('sortBtn')}</span></button>
       <div class="helper-text"></div>
       <button class="chip hb-helper ${data.settings.helper ? 'on' : ''}" aria-label="${t('helper')}"><svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span>${t('helper')}</span></button>
     </div>
@@ -174,9 +186,21 @@ function renderHud() {
     <div class="actionbar"></div>`;
   $('.hb-menu', hud).onclick = () => { sfx('click'); openPause(); };
   $('.hb-full', hud).onclick = () => toggleFullscreen();
+  const vb = hud.querySelector<HTMLElement>('.hb-view');
+  if (vb) vb.onclick = () => {
+    const tb = table as Table3D;
+    const next: CamView = tb.view === 'seat' ? 'top' : 'seat';
+    data.settings.view = next;
+    persist();
+    sfx('click');
+    tb.setView(next);
+    renderHud();
+    draw();
+  };
   const mic = hud.querySelector<HTMLElement>('.hb-mic');
   if (mic) mic.onclick = () => void toggleMic();
   $('.hb-hint', hud).onclick = () => showHint();
+  $('.hb-sort', hud).onclick = () => sortHand();
   $('.hb-helper', hud).onclick = () => {
     data.settings.helper = !data.settings.helper;
     persist();
@@ -224,8 +248,9 @@ function updateHelper() {
   if (!el || !game) return;
   $('.hb-hint', hud)?.classList.toggle('dim', !ui.canDiscard);
   const pl = game.players[0];
+  if (ui.drawId != null) { el.innerHTML = `<span>${t('drawHint')}</span>`; return; }
   if (!data.settings.helper) {
-    el.innerHTML = ui.canDiscard ? `<span>${data.settings.tapTwice ? t('discardHintConfirm') : t('discardHint')}</span>` : '';
+    el.innerHTML = ui.canDiscard ? `<span>${!data.settings.tapOnce ? t('discardHintConfirm') : t('discardHint')}</span>` : '';
     return;
   }
   const kinds = pl.hand.map((x) => x.k);
@@ -240,7 +265,7 @@ function updateHelper() {
         return;
       }
     }
-    el.innerHTML = ui.canDiscard ? `<span>${t('discardHint')}</span>` : '';
+    el.innerHTML = ui.canDiscard ? `<span>${!data.settings.tapOnce ? t('discardHintConfirm') : t('discardHint')}</span>` : '';
   } else {
     el.innerHTML = helperFor13(kinds, pl.melds.length);
   }
@@ -260,9 +285,32 @@ function voiceState() {
   ui.talk = onlineSeats.map((real) => (room!.speaking.has(real) ? 2 : room!.seats[real]?.mic ? 1 : 0));
 }
 
+/** Keep my own arrangement of the hand; Auto sort keeps it sorted (the drawn tile waits at the right end). */
+function syncHandOrder() {
+  const pl = game!.players[0];
+  const drawn = pl.lastDraw && pl.hand.length % 3 === 2 ? pl.lastDraw.id : null;
+  const base = data.settings.autoSort ? sortedOrder(pl.hand.filter((x) => x.id !== drawn)) : ui.order ?? [];
+  ui.order = syncOrder(base, pl.hand, drawn);
+}
+
+table.onReorder = (id, to) => {
+  if (!game) return;
+  ui.order = moveTile(ui.order ?? [], id, to);
+  sfx('select');
+  draw();
+};
+
+function sortHand() {
+  if (!game) return;
+  sfx('click');
+  ui.order = sortedOrder(game.players[0].hand);
+  draw();
+}
+
 function draw() {
   if (!game) return;
   voiceState();
+  syncHandOrder();
   table.render(game, ui);
   document.body.classList.toggle('reveal', ui.reveal);
   updateLabels();
@@ -292,9 +340,47 @@ function actionBar(html: string) {
   hud.classList.toggle('claiming', !!html);
 }
 
+/** Online rooms: seconds a player gets for a turn (and for a claim) before their bot plays for them. */
+const TURN_S = 20, CLAIM_S = 10;
+
+/** Starts the online ring on my badge; on timeout runs `fire`. Returns a stop function. No timer offline. */
+function turnTimer(secs: number, fire: () => void): () => void {
+  if (!room) return () => {};
+  ui.timer = { seat: 0, secs };
+  const h = setTimeout(() => { ui.timer = null; fire(); }, secs * 1000);
+  return () => { clearTimeout(h); if (ui.timer) { ui.timer = null; draw(); } };
+}
+
+const SORT_SVG = '<svg viewBox="0 0 24 24"><path d="M4 7h9M4 12h6M4 17h3M17 5v14M14 16l3 3 3-3"/></svg>';
+
 function humanAgent(my: number): Agent {
+  const bot = () => makeAI(data.settings.difficulty);
   return {
-    self(g: Game, _p: number, opts: SelfOptions): Promise<SelfAction> {
+    /** Draw by hand: the next wall tile (or the back end after a kong) glows and lifts; tap or pull it. */
+    draw(g: Game, _p: number, back: boolean): Promise<void> | void {
+      if (data.settings.autoDraw || !use3D || Q.get('auto')) return;
+      const next = back ? g.wall[g.wall.length - 1] : g.wall[0];
+      if (!next) return;
+      return new Promise<void>((resolve, reject) => {
+        pendingHuman = { reject };
+        ui.drawId = next.id;
+        const done = () => {
+          stop();
+          ui.drawId = null;
+          table.onTileClick = () => {};
+          actionBar('');
+          pendingHuman = null;
+          resolve();
+        };
+        const stop = turnTimer(TURN_S, done);
+        table.onTileClick = (id) => {
+          if (my !== session || paused || id !== next.id) return;
+          done();
+        };
+        draw();
+      });
+    },
+    self(g: Game, p: number, opts: SelfOptions): Promise<SelfAction> {
       return new Promise<SelfAction>((resolve, reject) => {
         pendingHuman = { reject };
         ui.canDiscard = true;
@@ -303,39 +389,54 @@ function humanAgent(my: number): Agent {
         ui.glow.clear();
         if (data.settings.autoHints && opts.tsumo) ui.glow.add(g.players[0].lastDraw!.id);
         const done = (a: SelfAction) => {
+          stop();
           ui.canDiscard = false;
           ui.selected = null;
           ui.hintId = null;
           ui.glow.clear();
           table.onTileClick = () => {};
+          table.onFlick = () => {};
           actionBar('');
           pendingHuman = null;
           resolve(a);
         };
-        let btns = '';
-        if (opts.tsumo) btns += `<button class="act win" data-a="tsumo">${t('tsumo')}</button>`;
-        for (const k of opts.concealedKongs) btns += `<button class="act" data-a="ck" data-k="${k}">${t('kong')} ${mini(k)}</button>`;
-        for (const k of opts.addedKongs) btns += `<button class="act" data-a="ak" data-k="${k}">${t('kong')} ${mini(k)}</button>`;
-        actionBar(btns ? `<div class="acts">${btns}</div>` : '');
-        $$('.act', hud).forEach((b) => (b.onclick = () => {
-          sfx('confirm');
-          const a = b.dataset.a!;
-          if (a === 'tsumo') done({ type: 'tsumo' });
-          else done({ type: 'kong', k: Number(b.dataset.k), added: a === 'ak' });
-        }));
+        const stop = turnTimer(TURN_S, () => void Promise.resolve(bot().self(g, p, opts)).then(done));
+        const canAct = () => my === session && !paused;
+        const inHand = (id: number) => g.players[0].hand.some((x) => x.id === id);
+        // buttons: win / kongs, plus Discard once a tile is picked up
+        const bar = () => {
+          let btns = '';
+          if (opts.tsumo) btns += `<button class="act win" data-a="tsumo">${t('tsumo')}</button>`;
+          for (const k of opts.concealedKongs) btns += `<button class="act" data-a="ck" data-k="${k}">${t('kong')} ${mini(k)}</button>`;
+          for (const k of opts.addedKongs) btns += `<button class="act" data-a="ak" data-k="${k}">${t('kong')} ${mini(k)}</button>`;
+          if (ui.selected !== null && inHand(ui.selected)) btns += `<button class="act discard" data-a="discard">${t('discardBtn')} ${mini(g.players[0].hand.find((x) => x.id === ui.selected)!.k)}</button>`;
+          actionBar(btns ? `<div class="acts">${btns}</div>` : '');
+          $$('.act', hud).forEach((b) => (b.onclick = () => {
+            if (!canAct()) return;
+            sfx('confirm');
+            const a = b.dataset.a!;
+            if (a === 'tsumo') done({ type: 'tsumo' });
+            else if (a === 'discard') { if (ui.selected !== null && inHand(ui.selected)) done({ type: 'discard', id: ui.selected }); }
+            else done({ type: 'kong', k: Number(b.dataset.k), added: a === 'ak' });
+          }));
+        };
+        bar();
         table.onTileClick = (id) => {
-          if (my !== session || paused) return;
-          if (data.settings.tapTwice && ui.selected !== id) {
+          if (!canAct() || !inHand(id)) return;
+          // default: the first tap lifts the tile, a second tap on it discards ("Tap once to discard" skips that)
+          if (!data.settings.tapOnce && ui.selected !== id) {
             ui.selected = id;
             ui.hintId = null;
             sfx('select');
+            bar();
             draw();
             return;
           }
           done({ type: 'discard', id });
         };
+        table.onFlick = (id) => { if (canAct() && inHand(id)) done({ type: 'discard', id }); };
         table.onTileHover = (id) => {
-          if (!ui.canDiscard || data.settings.tapTwice) return;
+          if (!ui.canDiscard || !data.settings.tapOnce) return;
           if (ui.selected === id) return;
           ui.selected = id;
           draw();
@@ -343,17 +444,24 @@ function humanAgent(my: number): Agent {
         draw();
       });
     },
-    claim(g: Game, _p: number, tile: Tile, _from: number, opts: ClaimOptions): Promise<ClaimChoice> {
+    claim(g: Game, p: number, tile: Tile, from: number, opts: ClaimOptions): Promise<ClaimChoice> {
       return new Promise<ClaimChoice>((resolve, reject) => {
         pendingHuman = { reject };
-        if (data.settings.autoHints) ui.glow = new Set([tile.id]);
-        draw();
+        // the claimable discard always glows; tapping it opens the choices beside it
+        ui.glow = new Set([tile.id]);
+        ui.claimId = tile.id;
         const done = (c: ClaimChoice) => {
+          stop();
           actionBar('');
+          hud.querySelector('.claimpop')?.remove();
           ui.glow.clear();
+          ui.claimId = null;
+          table.onTileClick = () => {};
           pendingHuman = null;
           resolve(c);
+          draw();
         };
+        const stop = turnTimer(CLAIM_S, () => void Promise.resolve(bot().claim(g, p, tile, from, opts)).then(done));
         let btns = '';
         if (opts.win) btns += `<button class="act win" data-a="win">${t('win')}</button>`;
         if (opts.kong) btns += `<button class="act" data-a="kong">${t('kong')}</button>`;
@@ -362,14 +470,32 @@ function humanAgent(my: number): Agent {
         else if (opts.chows.length > 1)
           for (const c of opts.chows) btns += `<button class="act chowopt" data-a="chow" data-c="${c}">${[c, c + 1, c + 2].map((k) => mini(k, k === tile.k ? 'hl' : '')).join('')}</button>`;
         btns += `<button class="act pass" data-a="pass">${t('pass')}</button>`;
-        actionBar(`<div class="claimtile">${mini(tile.k)}</div><div class="acts">${btns}</div>`);
-        $$('.act', hud).forEach((b) => (b.onclick = () => {
+        const wire = (root: ParentNode) => $$('.act', root as HTMLElement).forEach((b) => (b.onclick = () => {
+          if (my !== session || paused) return;
           const a = b.dataset.a!;
           sfx(a === 'pass' ? 'back' : 'confirm');
           if (a === 'chow') done({ type: 'chow', chow: Number(b.dataset.c) });
           else done({ type: a } as ClaimChoice);
         }));
-        void g;
+        actionBar(`<div class="claimtile">${mini(tile.k)}</div><div class="acts">${btns}</div>`);
+        wire(hud);
+        table.onTileClick = (id) => {
+          if (id !== tile.id || my !== session || paused) return;
+          const old = hud.querySelector('.claimpop');
+          if (old) { old.remove(); return; }
+          const at = 'screenOf' in table ? table.screenOf(id) : null;
+          if (!at) return;
+          sfx('select');
+          const pop = document.createElement('div');
+          pop.className = 'claimpop';
+          pop.innerHTML = `<div class="acts">${btns}</div>`;
+          hud.appendChild(pop);
+          const w = pop.offsetWidth, h = pop.offsetHeight, L = table.L;
+          pop.style.left = `${Math.max(8, Math.min(L.W - w - 8, at[0] - w / 2))}px`;
+          pop.style.top = `${Math.max(8, at[1] - h - 28)}px`;
+          wire(pop);
+        };
+        draw();
       });
     },
   };
@@ -406,7 +532,7 @@ function makeHook(my: number) {
         const auto = autoTableOn();
         // fixed length (not scaled by game speed): the deal must not start before the walls are up
         if (auto && handsShown > 0) { sfx('clack'); await wait(table.sweep()); await gate(my); }
-        ui.reveal = false; ui.winner = null; ui.winTileId = null; ui.glow.clear(); ui.selected = null;
+        ui.reveal = false; ui.winner = null; ui.winTileId = null; ui.glow.clear(); ui.selected = null; ui.order = []; ui.drawId = null; ui.claimId = null;
         const all: { id: number; k: number }[] = [];
         for (const pl of g.players) all.push(...pl.hand, ...pl.flowers);
         all.push(...g.wall);
@@ -445,6 +571,7 @@ function makeHook(my: number) {
       case 'kong': {
         const word = e.t === 'kong' || e.type === 'kong' ? t('kong') : e.t === 'claim' && e.type === 'pung' ? t('pung') : t('chow');
         bubble(e.p, word + '!');
+        if (table instanceof Table3D) table.react(e.p);
         sfx('claim');
         draw();
         if (e.p === 0 && (e.t === 'kong' || e.type === 'kong')) award('kong');
@@ -467,6 +594,7 @@ function makeHook(my: number) {
           g.players[r.winner!].lastDraw = null;
         }
         bubble(r.winner!, r.selfDrawn ? t('tsumo') : t('win'), 'big');
+        if (table instanceof Table3D && r.winner != null) table.react(r.winner);
         sfx(r.winner === 0 ? 'win' : 'claim');
         draw();
         await pause(1500, my);
@@ -814,12 +942,15 @@ function openSettings(back?: () => void) {
     ${row(t('sfx'), `<input type="range" min="0" max="100" value="${Math.round(s.sfx * 100)}" data-r="sfx">`)}
     ${row(t('speed'), seg('speed', [['slow', t('slow')], ['normal', t('normal')], ['fast', t('fast')]], s.speed))}
     ${use3D ? row(t('quality'), seg('quality', [['low', t('qLow')], ['high', t('qHigh')]], s.quality)) : ''}
+    ${use3D ? row(t('view'), seg('view', [['auto', t('viewAuto')], ['seat', t('viewSeat')], ['top', t('viewTop')]], s.view ?? 'auto')) : ''}
     ${row(t('autoTable'), toggle('autoTable', s.autoTable))}
     <h3>${t('hints')}</h3>
     ${row(t('labels'), toggle('labels', s.labels))}
     ${row(t('autoHints'), toggle('autoHints', s.autoHints))}
     ${row(t('helper'), toggle('helper', s.helper))}
-    ${row(t('tapTwice'), toggle('tapTwice', s.tapTwice))}
+    ${row(t('tapOnce'), toggle('tapOnce', s.tapOnce))}
+    ${use3D ? row(t('autoDraw'), toggle('autoDraw', s.autoDraw)) : ''}
+    ${row(t('autoSort'), toggle('autoSort', s.autoSort))}
     <h3>${t('rulesTab')}</h3>
     ${row(t('difficulty'), seg('difficulty', [['easy', t('easy')], ['normal', t('normal')], ['hard', t('hard')]], s.difficulty))}
     ${row(t('gameLength'), seg('length', [['east', t('eastOnly')], ['full', t('fullGame')]], s.rules.length))}
@@ -834,6 +965,7 @@ function openSettings(back?: () => void) {
     if (k === 'lang') { setLangAndSave(v as 'en' | 'id'); if (!game) toTitle(); else renderHud(); openSettings(back); return; }
     if (k === 'speed') s.speed = v as typeof s.speed;
     if (k === 'quality') { s.quality = v as typeof s.quality; table.setQuality(s.quality); }
+    if (k === 'view' && table instanceof Table3D) { s.view = v as typeof s.view; table.setView(wantView()); if (game) { renderHud(); draw(); } }
     if (k === 'difficulty') s.difficulty = v as typeof s.difficulty;
     if (k === 'length') s.rules.length = v as 'east' | 'full';
     if (k === 'minFan') s.rules.minFan = Number(v);
@@ -1047,6 +1179,10 @@ function remoteAgent(seat: number, my: number, diff: string): Agent {
     room.send({ ...m, t: m.t as string, rid: id }, seat);
   });
   return {
+    async draw(_g, _p, back) {
+      await gate(my);
+      await ask({ t: 'draw', back });
+    },
     async self(g, p, opts) {
       await gate(my);
       const a = (await ask({ t: 'self', o: opts })) as SelfAction | null;
@@ -1258,6 +1394,10 @@ function startGuest(r: Room, rules: Game['rules']) {
       const changed = applyView(g, m.v as View, known);
       if (e.t !== 'deal') for (const [id, k] of changed) table.setKind(id, k);
       await hook(e);
+    } else if (m.t === 'draw') {
+      // the host waits for this guest to draw by hand; the guest picks the tile its own view says is next
+      await agent.draw?.(g, 0, !!m.back);
+      r.send({ t: 'act', rid: m.rid, a: null });
     } else if (m.t === 'self') {
       const a = await agent.self(g, 0, m.o as SelfOptions);
       r.send({ t: 'act', rid: m.rid, a });
@@ -1304,6 +1444,8 @@ toTitle();
   const th = Q.get('theme');
   const p = PRESETS.find((x) => x.id === th);
   if (p) { data.theme = { ...p.theme }; if (!p.unlock) data.themeId = p.id; applyLook(); }
+  const vq = Q.get('view');
+  if (vq === 'seat' || vq === 'top') { data.settings.view = vq; layout(); }
   const sp = Q.get('speed');
   if (sp === 'fast' || sp === 'slow' || sp === 'normal') data.settings.speed = sp;
   const sc = Q.get('screen');
