@@ -821,10 +821,27 @@ function confetti() {
 function openModal(html: string, dismissable = true, onClose?: () => void) {
   modal.innerHTML = `<div class="scrim"></div>${html}`;
   modal.className = 'open';
+  const p = modal.querySelector<HTMLElement>('.panel');
+  if (p && !p.matches('.result, .custom')) framePanel(p);
   if (dismissable) {
     $('.scrim', modal).onclick = () => { sfx('back'); closeModal(); onClose?.(); };
   }
   $$('[data-close]', modal).forEach((b) => (b.onclick = () => { sfx('back'); closeModal(); onClose?.(); }));
+}
+/** Header (close, title, tabs) and footer (dots, buttons) stay put; everything between scrolls. */
+function framePanel(p: HTMLElement) {
+  const kids = [...p.children] as HTMLElement[];
+  let a = 0;
+  while (a < kids.length && kids[a].matches('.x, h2, .tabs')) a++;
+  let b = kids.length;
+  while (b > a && kids[b - 1].matches('.btnrow, .dots')) b--;
+  const mid = kids.slice(a, b);
+  if (!mid.length) return;
+  if (mid.length === 1 && mid[0].classList.contains('scroll')) { mid[0].classList.add('pbody'); return; }
+  const body = document.createElement('div');
+  body.className = 'scroll pbody stack';
+  p.insertBefore(body, mid[0]);
+  body.append(...mid);
 }
 function closeModal() {
   modal.className = '';
@@ -1437,7 +1454,7 @@ applyLook();
 setVolumes(data.settings.sfx, data.settings.music);
 layout();
 toTitle();
-// test hooks: ?screen=game|daily|settings|custom|howto|stats  &auto=1 (AI plays the human seat)  &lang=id  &theme=<preset>
+// test hooks: ?screen=game|daily|settings|custom|howto|stats|gameover|result  &auto=1 (AI plays the human seat)  &lang=id  &theme=<preset>
 {
   const l = Q.get('lang');
   if (l === 'en' || l === 'id') { setLang(l); ui.names = names(); toTitle(); }
@@ -1455,6 +1472,13 @@ toTitle();
   else if (sc === 'custom') openCustomizer();
   else if (sc === 'howto') openHowTo();
   else if (sc === 'stats') openStats();
+  else if (sc === 'gameover') { newGame(); showGameOver([2, 0, 1, 3]); }
+  else if (sc === 'result') {
+    newGame();
+    const my = session;
+    setTimeout(() => void showHandResult({ winner: 0, from: 1, selfDrawn: false, winTile: game!.players[0].hand[0] ?? null, deltas: [96, -64, -16, -16],
+      score: { fan: 6, limit: false, items: [{ key: 'concealed', fan: 1 }, { key: 'dragonPung', fan: 1, count: 2 }, { key: 'halfFlush', fan: 3 }, { key: 'seatWind', fan: 1 }] } }, false, my), 3000);
+  }
   const rc = Q.get('room');
   if (rc) openFriends(cleanCode(rc));
 }

@@ -244,6 +244,13 @@ body.ingame .badge { display: flex; }
   animation: rise .32s cubic-bezier(.2,1.25,.4,1);
 }
 @keyframes rise { from { opacity: 0; transform: translateY(24px) scale(.96); } }
+/* every panel: header (close, title, tabs) | scrolling body | pinned footer (dots, buttons). Equal margin to the view on all sides. */
+#modal { padding: 16px; }
+.panel { max-height: min(calc(var(--vh, 100vh) - 32px), calc(100dvh - 32px)); }
+.panel:not(.result):not(.custom) > :not(.pbody) { flex-shrink: 0; }
+.panel > .pbody { flex: 0 1 auto; min-height: 0; overflow-y: auto; padding-top: 3px; padding-bottom: 3px; margin-top: -3px; margin-bottom: -3px; }
+.pbody.stack { display: flex; flex-direction: column; gap: 14px; }
+.pbody.stack > * { flex-shrink: 0; }
 .panel h2 { margin: 0; font: 800 28px/1.1 var(--font-d); text-align: center; color: var(--ink-ui); padding: 0 40px; }
 .panel h3 { margin: 6px 0 0; font: 800 15px/1.2 var(--font-b); text-transform: uppercase; letter-spacing: .06em; color: var(--ink-soft); }
 .panel h3 small { font-weight: 700; color: var(--accent); margin-left: 6px; }
@@ -491,6 +498,44 @@ input[type=range] { width: 180px; accent-color: var(--accent); }
   .panel h2 { font-size: 22px; }
   .tut { min-height: 0; grid-template-columns: 110px 1fr; }
   .tut-host .host-art { width: 110px; height: 140px; }
+}
+/* short screens (phone landscape): compact panels */
+@media (max-height: 500px) {
+  #modal { padding: 12px; }
+  .panel { --pad-panel: 16px; gap: 10px; max-height: min(calc(var(--vh, 100vh) - 24px), calc(100dvh - 24px)); }
+  .panel h2 { font-size: 21px; padding: 0 36px; }
+  .panel > h2::before, .panel > h2::after { width: 20px; }
+  .panel .x { width: 34px; height: 34px; right: 12px; top: 12px; font-size: 24px; }
+  .pbody.stack { gap: 10px; }
+  .btn { height: 44px; font-size: 16px; padding: 0 18px; }
+  .btn.sm { height: 38px; font-size: 14px; }
+  .tabs button { height: 32px; font-size: 14px; }
+  .tut { grid-template-columns: 92px 1fr; gap: 14px; }
+  .tut-host .host-art { width: 92px; height: 112px; }
+  .tut-body h3 { font-size: 18px; margin-bottom: 4px; }
+  .tut-body p { font-size: 14px; line-height: 1.4; }
+  .demo { margin-top: 8px; gap: 4px; }
+  .demo .mt { width: 22px; height: 30px; }
+  .podium { gap: 6px; }
+  .pl { padding: 6px 14px 6px 6px; min-height: 56px; }
+  .srow { min-height: 44px; }
+  .daily-goal { padding: 12px; font-size: 17px; }
+  .lobby .code b { width: 34px; height: 44px; font-size: 22px; }
+  .lobby .seat { padding: 5px 10px 5px 5px; }
+  .lobby .seat .av { width: 32px; height: 32px; }
+  .panel.friends input { height: 42px; }
+  .stat { padding: 8px 6px; }
+  .stat b { font-size: 18px; }
+  .panel.custom .cust-wrap { flex: 1 1 auto; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  .cust-preview { min-height: 0; padding: 10px; }
+  .panel.custom .cust-ctl { max-height: none; }
+}
+@media (max-height: 400px) {
+  .tut { grid-template-columns: 1fr; }
+  .tut-host { display: none; }
+  .pl { min-height: 48px; padding: 4px 14px 4px 4px; }
+  .pl .av { width: 34px; height: 34px; }
+  .podium { gap: 5px; }
 }
 @media (max-width: 640px) {
   .panel { --pad-panel: 18px; }
