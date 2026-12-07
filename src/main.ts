@@ -12,7 +12,7 @@ import { playHand, type Agent, type GameEvent } from './engine/loop';
 import { hashString, toCounts, type Tile } from './engine/tiles';
 import { backSwatchSVG, clothSwatch } from './render/tableTex';
 import { BACK_PATTERNS, spriteMarkup } from './render/tileArt';
-import { playMusic, rumble, setVolumes, sfx, unlockAudio } from './ui/audio';
+import { playMusic, rumble, setBackground, setVolumes, sfx, unlockAudio } from './ui/audio';
 import { $, $$, esc, h, mini, wait } from './ui/dom';
 import { getLang, setLang, t, type Key } from './ui/i18n';
 import { AWARD_TILE, AWARDS, load, reset, save, todayKey, type AwardId, type Data, type SavedGame } from './ui/store';
@@ -21,6 +21,7 @@ import { Table3D, webglAvailable, type View as CamView } from './ui/table3d';
 import { moveTile, sortedOrder, syncOrder } from './ui/handOrder';
 import { cleanCode, Room } from './net/room';
 import { applyView, eventFor, IdMap, resultFor, viewFor, type View } from './net/view';
+import { exitApp, initNative, isAndroid, registerSW, setAwake } from './native';
 import { applyTheme, BACK_SWATCHES, CLOTH_PATTERNS, FACE_SWATCHES, FELT_SWATCHES, PRESETS, SCENES, type Theme } from './ui/theme';
 
 // ---------------------------------------------------------------- state
@@ -296,7 +297,7 @@ function syncHandOrder() {
 table.onReorder = (id, to) => {
   if (!game) return;
   ui.order = moveTile(ui.order ?? [], id, to);
-  sfx('select');
+  sfx('settle');
   draw();
 };
 
@@ -348,7 +349,9 @@ function turnTimer(secs: number, fire: () => void): () => void {
   if (!room) return () => {};
   ui.timer = { seat: 0, secs };
   const h = setTimeout(() => { ui.timer = null; fire(); }, secs * 1000);
-  return () => { clearTimeout(h); if (ui.timer) { ui.timer = null; draw(); } };
+  // a soft tick each second for the last five
+  const ticks = [5, 4, 3, 2, 1].filter((n) => n < secs).map((n) => setTimeout(() => sfx('tick', n === 1 ? 1.25 : 1), (secs - n) * 1000));
+  return () => { clearTimeout(h); ticks.forEach(clearTimeout); if (ui.timer) { ui.timer = null; draw(); } };
 }
 
 const SORT_SVG = '<svg viewBox="0 0 24 24"><path d="M4 7h9M4 12h6M4 17h3M17 5v14M14 16l3 3 3-3"/></svg>';
@@ -540,6 +543,8 @@ function makeHook(my: number) {
         handsShown++;
         renderHud();
         sfx('shuffle');
+        // the last hand of the game gets the calmer late-round tune
+        playMusic(g.dealerships % 4 === 3 && g.roundWind === (g.rules.length === 'full' ? 1 : 0) ? 'late' : 'game');
         // no draw() yet: the hands are already dealt in the model, the tiles must stay in the rising walls
         if (auto) { rumble(); await wait(table.rise()); await gate(my); }
         await wait(60);
@@ -572,7 +577,11 @@ function makeHook(my: number) {
         const word = e.t === 'kong' || e.type === 'kong' ? t('kong') : e.t === 'claim' && e.type === 'pung' ? t('pung') : t('chow');
         bubble(e.p, word + '!');
         if (table instanceof Table3D) table.react(e.p);
-        sfx('claim');
+        // stingers: chow light and quick, pung fuller, kong lowest with a second clack of the fourth tile
+        const kind = e.t === 'kong' || e.type === 'kong' ? 'kong' : e.t === 'claim' && e.type === 'pung' ? 'pung' : 'chow';
+        sfx('claim', kind === 'chow' ? 1.08 : kind === 'pung' ? 0.94 : 0.82);
+        sfx('meld', kind === 'kong' ? 0.85 : 1);
+        if (kind === 'kong') setTimeout(() => sfx('clack', 0.9), 160);
         draw();
         if (e.p === 0 && (e.t === 'kong' || e.type === 'kong')) award('kong');
         await pause(700, my);
@@ -625,6 +634,7 @@ function newGame(opts: { saved?: SavedGame; daily?: boolean; online?: boolean } 
   screen.innerHTML = '';
   screen.className = '';
   document.body.classList.add('ingame');
+  setAwake(true);
   playMusic('game');
   handsShown = 0;
   const s = data.settings;
@@ -848,6 +858,21 @@ function closeModal() {
   modal.innerHTML = '';
 }
 
+/** Android Back: closes the open panel, pauses a game, and leaves the app only from the title. */
+function onBack() {
+  if (modal.classList.contains('open')) {
+    const close = modal.querySelector<HTMLElement>('[data-close]');
+    const scrim = modal.querySelector<HTMLElement>('.scrim');
+    if (close) close.click();
+    else if (scrim?.onclick) scrim.click();
+    return; // hand result / game over: wait for their own buttons
+  }
+  if (game) openPause();
+  else exitApp();
+}
+initNative(onBack, setBackground);
+registerSW();
+
 function openPause() {
   if (!game) return;
   setPaused(true);
@@ -876,6 +901,7 @@ function toTitle() {
   daily = null;
   closeModal();
   document.body.classList.remove('ingame');
+  setAwake(false);
   table.reset([]);
   layout();
   hud.innerHTML = '';
@@ -1028,7 +1054,7 @@ function openCredits(back: () => void) {
     <p>Tile characters: Noto Serif TC (SIL Open Font License). UI fonts: Fraunces, Nunito (SIL OFL).</p>
     <p>3D table and props made in code with three.js (MIT License).</p>
     <p>Sound effects: Kenney (kenney.nl), CC0: Casino Audio, Interface Sounds, Music Jingles.</p>
-    <p>Music (CC0): “Hot Spring Town” by kistol, “Cozy Puzzle Title” by mintodog (OpenGameArt.org).</p>
+    <p>Music (CC0, OpenGameArt.org): “Hot Spring Town” by kistol, “Cozy Puzzle Title” by mintodog, “Chill lofi inspired” by omfgdude (loop edit by qubodup), “Asianoriental1” by tozan.</p>
   </div></div>`, true, back);
 }
 
@@ -1232,6 +1258,7 @@ function hostMsg(m: { t: string; rid?: number; a?: unknown }, seat: number) {
 /** Title: "Play with friends" — create a room or join one by code. */
 function openFriends(code = '') {
   leaveRoom();
+  playMusic('lobby');
   const nm = esc(data.settings.name || '');
   openModal(`<div class="panel friends"><button class="x" data-close aria-label="${t('close')}">×</button>
     <h2>${t('friends')}</h2>
@@ -1240,7 +1267,7 @@ function openFriends(code = '') {
     <button class="btn primary b-create">${t('createRoom')}</button>
     <div class="or"><span>${t('orJoin')}</span></div>
     <div class="joinrow"><input class="in-code" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="${t('roomCode')}" aria-label="${t('roomCode')}" value="${esc(code)}"><button class="btn b-join">${t('join')}</button></div>
-    <p class="note status" role="status"></p></div>`);
+    <p class="note status" role="status"></p></div>`, true, () => playMusic('title'));
   const nameIn = $('.in-name', modal) as HTMLInputElement;
   const codeIn = $('.in-code', modal) as HTMLInputElement;
   const status = $('.status', modal);
@@ -1324,6 +1351,8 @@ function wireRoom(r: Room) {
 }
 
 function shareLink(code: string) {
+  // the apps (app://, https://localhost) have no public address: point friends at the itch page, the code is in the text
+  if (isAndroid || location.protocol === 'app:') return 'https://gianneangely.itch.io/tea-and-tiles';
   const u = new URL(location.href);
   u.search = `?room=${code}`;
   u.hash = '';
@@ -1367,7 +1396,7 @@ function openLobby() {
       <button class="btn b-mic${r.mic ? ' on' : ''}" aria-pressed="${!!r.mic}">${micSVG(!!r.mic)}<span>${r.mic ? t('micOn') : t('micOff')}</span></button>
       ${r.host ? `<button class="btn primary b-start">${full > 1 ? t('startGame') : t('startBots')}</button>` : `<span class="wait">${t('waitHost')}</span>`}
     </div></div>`, false);
-  $('[data-close]', modal).onclick = () => { sfx('back'); leaveRoom(); closeModal(); };
+  $('[data-close]', modal).onclick = () => { sfx('back'); leaveRoom(); closeModal(); if (!game) playMusic('title'); };
   $('.b-copy', modal).onclick = async () => { sfx('click'); toast(`<div><b>${(await copyText(r.code)) ? t('copied') : r.code}</b></div>`); };
   $('.b-share', modal).onclick = async () => {
     sfx('click');
@@ -1390,6 +1419,7 @@ function startGuest(r: Room, rules: Game['rules']) {
   screen.innerHTML = '';
   screen.className = '';
   document.body.classList.add('ingame');
+  setAwake(true);
   playMusic('game');
   handsShown = 0;
   daily = null;

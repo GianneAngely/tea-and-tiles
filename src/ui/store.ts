@@ -65,7 +65,7 @@ export function defaults(): Data {
       difficulty: 'normal',
       rules: { flowers: false, minFan: 0, length: 'east' },
       speed: 'normal',
-      music: 0.5,
+      music: 0.6,
       sfx: 0.8,
       labels: true,
       autoHints: true,

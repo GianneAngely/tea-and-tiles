@@ -1,0 +1,35 @@
+# Desktop builds (unsigned): npm run app:mac / app:win
+appId: io.itch.gianneangely.teaandtiles
+productName: Tea & Tiles
+executableName: TeaAndTiles
+directories:
+  output: release/desktop
+  buildResources: app
+files:
+  - desktop/main.cjs
+  - dist/**
+  - app/icon.png
+  - app/icon.ico
+  - package.json
+  - "!node_modules/**"
+extraMetadata:
+  main: desktop/main.cjs
+asar: true
+electronLanguages: [en, id]
+mac:
+  category: public.app-category.board-games
+  icon: app/icon.icns
+  target:
+    - target: zip
+      arch: [universal]
+  identity: null
+  extendInfo:
+    NSMicrophoneUsageDescription: Tea & Tiles uses the microphone only for voice chat with friends in an online room, after you tap the mic button.
+win:
+  icon: app/icon.ico
+  target:
+    - target: zip
+      arch: [x64]
+  signAndEditExecutable: false
+afterPack: desktop/afterPack.cjs
+artifactName: TeaAndTiles-${os}-${arch}.${ext}

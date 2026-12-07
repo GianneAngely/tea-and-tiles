@@ -713,3 +713,6 @@ body.reveal .helper-strip { visibility: hidden; }
 .claimpop .act { min-width: 72px; height: 46px; font-size: 16px; padding: 0 14px; }
 @keyframes popin { from { opacity: 0; transform: translateY(8px) scale(.96); } }
 .act.discard { background: #c4553a; }
+
+/* Android app: already immersive, so no fullscreen buttons */
+body.native .t-full, body.native .hb-full { display: none; }
