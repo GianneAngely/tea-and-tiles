@@ -191,6 +191,13 @@ export class Table3D {
     r.shadowMap.type = THREE.PCFSoftShadowMap;
     r.domElement.className = 'gl';
     root.appendChild(r.domElement);
+    // GPU reset (Android Chrome reclaiming the GPU process, a backgrounded tab): three.js re-uploads textures from their
+    // source canvases, but those can come back blank (black felt, empty tile faces). Redraw them from scratch.
+    r.domElement.addEventListener('webglcontextrestored', () => {
+      const n = this.feltMat.normalMap;
+      if (n) { n.image = weaveNormal(); n.needsUpdate = true; }
+      if (this.theme) this.applyTheme(this.theme);
+    });
     this.labelLayer = document.createElement('div');
     this.labelLayer.className = 'lbls';
     root.appendChild(this.labelLayer);
@@ -586,7 +593,7 @@ export class Table3D {
     this.woodMat.color.set(0xffffff);
     this.woodMat.needsUpdate = true;
     this.consoleKey = '';
-    void Promise.all([glyphAtlas(th), backTexture(th)]).then(([a, b]) => {
+    void Promise.all([glyphAtlas(th, this.quality === 'high' ? 1 : 0.5), backTexture(th)]).then(([a, b]) => {
       if (job !== this.themeJob) return;
       const at = new THREE.CanvasTexture(a);
       at.colorSpace = THREE.SRGBColorSpace; at.anisotropy = 8;

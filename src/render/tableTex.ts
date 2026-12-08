@@ -286,10 +286,10 @@ function loadSVG(svg: string, w: number, h: number): Promise<HTMLImageElement> {
   });
 }
 
-/** All 42 face glyphs in one transparent canvas (7 x 6 cells of 60x74 viewBox units). */
-export async function glyphAtlas(t: Theme): Promise<HTMLCanvasElement> {
+/** All 42 face glyphs in one transparent canvas (7 x 6 cells of 60x74 viewBox units). `scale` 0.5 on low quality (phones). */
+export async function glyphAtlas(t: Theme, scale = 1): Promise<HTMLCanvasElement> {
   const vars = themeVars(t);
-  const W = ATLAS_COLS * CELL_W, H = ATLAS_ROWS * CELL_H;
+  const W = ATLAS_COLS * CELL_W * scale, H = ATLAS_ROWS * CELL_H * scale;
   let body = '';
   for (let k = 0; k < 42; k++) {
     const cx = (k % ATLAS_COLS) * 60, cy = Math.floor(k / ATLAS_COLS) * 74;
