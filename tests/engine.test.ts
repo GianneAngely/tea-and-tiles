@@ -4,6 +4,7 @@ import { scoreHand, payments, type Meld, type WinContext } from '../src/engine/s
 import { Game, resolveClaims, DEFAULT_RULES, START_SCORE } from '../src/engine/game';
 import { playHand } from '../src/engine/loop';
 import { makeAI } from '../src/engine/ai';
+import { eventFor, IdMap } from '../src/net/view';
 import { parse, toCounts, rng, type Tile } from '../src/engine/tiles';
 
 const C = (s: string) => toCounts(parse(s));
@@ -235,5 +236,33 @@ describe('draw by hand', () => {
     // every non-flower draw took exactly the tile the agent was shown
     const shown = new Set(calls.map((c) => c.next));
     expect(before.filter((id) => shown.has(id)).length).toBeGreaterThan(before.length * 0.8);
+  });
+});
+
+describe('dice', () => {
+  it('first deal: the dice total picks the dealer; later hands keep the dealer order', () => {
+    for (let seed = 1; seed < 40; seed++) {
+      const g = new Game(DEFAULT_RULES, seed);
+      g.deal();
+      const [a, b] = g.dice;
+      expect(a >= 1 && a <= 6 && b >= 1 && b <= 6).toBe(true);
+      expect(g.dealer).toBe((a + b - 1) % 4);
+      expect(g.turn).toBe(g.dealer);
+      const d0 = g.dealer;
+      g.handNo = 1;
+      g.deal();
+      expect(g.dealer).toBe(d0);
+    }
+  });
+  it('rolling does not change the wall for a seed (daily deals stay the same)', () => {
+    const a = new Game(DEFAULT_RULES, 77), b = new Game(DEFAULT_RULES, 77);
+    a.deal();
+    b.dealer = a.dealer; b.handNo = 1; // no first-hand dealer roll
+    b.deal();
+    expect(b.wall.map((t) => t.k)).toEqual(a.wall.map((t) => t.k));
+  });
+  it('guests get the host roll unchanged in the deal event', () => {
+    const e = eventFor({ t: 'deal', dice: [3, 5] }, 2, new IdMap());
+    expect(e).toEqual({ t: 'deal', dice: [3, 5] });
   });
 });

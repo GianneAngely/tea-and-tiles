@@ -128,6 +128,12 @@ await sleep(4000);
   check(realK === mineK, 'guest sees its own hand (same kinds as host truth)');
   idTotal = mine.length; idSame = mine.filter((x) => real.includes(x)).length;
   check(idSame < idTotal / 2, `tile ids are remapped (${idSame}/${idTotal} equal)`);
+  // dice: the host rolls, every guest shows the same two values and the same dealer (seen from its own seat)
+  const hd = await host.page.evaluate(() => ({ d: window.__tt.game.dice, dealer: window.__tt.game.dealer }));
+  for (const [i, g] of guests.entries()) {
+    const gd = await g.page.evaluate(() => ({ d: window.__tt.game.dice, dealer: window.__tt.game.dealer, me: window.__tt.room.me }));
+    check(gd.d.join() === hd.d.join() && gd.dealer === (hd.dealer - gd.me + 4) % 4, `guest ${i + 1} dice ${gd.d.join('+')} and dealer match the host (${hd.d.join('+')})`);
+  }
   const voiceBadge = await host.page.$$eval('.badge.mic', (e) => e.length);
   check(voiceBadge >= N + 1, `mic badges in game (${voiceBadge})`);
 }
@@ -138,7 +144,7 @@ const manual = guests[0].page;
 const handLoop = (async () => {
   while (!hand.stop) {
     let s;
-    try { s = await manual.evaluate(() => { const u = window.__tt.ui, g = window.__tt.game; return g && { d: u.drawId, can: u.canDiscard, claim: u.claimId, timer: u.timer?.seat === 0, res: !!document.querySelector('#modal.open .result'), last: g.players[0].hand.at(-1)?.id }; }); } catch { break; }
+    try { s = await manual.evaluate(() => { const u = window.__tt.ui, g = window.__tt.game; return g && { d: u.drawId, can: u.canDiscard, claim: u.claimId, timer: u.timer?.seat === 0 && !!document.querySelector('.badge.seat0 .tclock'), res: !!document.querySelector('#modal.open .result'), last: g.players[0].hand.at(-1)?.id }; }); } catch { break; }
     if (!s || s.res) { await sleep(200); continue; }
     if (s.timer && (s.d != null || s.can || s.claim != null)) hand.timer++;
     await sleep(350); // a human-ish pause, well inside the 20 s turn timer
@@ -159,7 +165,7 @@ const same = scores.slice(1).every(({ me, s }) => s.every((v, i) => v === truth[
 check(same, `hand 1 finished, scores agree on all screens (${truth.join('/')})`);
 check(leaks === 0 && samples > 20, `no hand leaks (${samples} samples, ${leaks} leaks)`);
 check(hand.draws >= 3 && hand.discards >= 3, `guest drew and discarded by hand (${hand.draws} draws, ${hand.discards} discards, ${hand.passes} passes)`);
-check(hand.timer > 0, `turn timer ring shown on the guest's turn (${hand.timer} polls)`);
+check(hand.timer > 0, `turn timer ring + seconds shown on the guest's turn (${hand.timer} polls)`);
 await guests[0].page.screenshot({ path: '/tmp/guest_result.png' });
 
 // a guest drops: their seat turns into a bot, the hand goes on

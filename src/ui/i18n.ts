@@ -24,6 +24,7 @@ const EN = {
   handNo: 'Hand {n}',
   wallLeft: '{n} left',
   dealer: 'Dealer',
+  diceYou: 'Dice {n}: you start', diceThem: 'Dice {n}: I start!',
   // actions
   win: 'Mahjong!',
   tsumo: 'Self-draw!',
@@ -217,6 +218,7 @@ const ID: Record<Key, string> = {
   handNo: 'Tangan {n}',
   wallLeft: 'Sisa {n}',
   dealer: 'Bandar',
+  diceYou: 'Dadu {n}: kamu mulai', diceThem: 'Dadu {n}: aku mulai!',
   win: 'Mahjong!',
   tsumo: 'Tarik sendiri!',
   pung: 'Pung',

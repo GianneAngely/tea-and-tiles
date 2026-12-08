@@ -13,7 +13,7 @@ export interface Agent {
 }
 
 export type GameEvent =
-  | { t: 'deal' }
+  | { t: 'deal'; dice?: [number, number] }
   | { t: 'flower'; p: number; tile: Tile }
   | { t: 'draw'; p: number; tile: Tile; back: boolean }
   | { t: 'discard'; p: number; tile: Tile }
@@ -27,7 +27,7 @@ export type EventHook = (e: GameEvent) => Promise<void> | void;
 /** Plays one hand to the end. Does not settle scores (call g.settle). */
 export async function playHand(g: Game, agents: Agent[], hook: EventHook = () => {}): Promise<HandResult> {
   const dealFlowers = g.deal();
-  await hook({ t: 'deal' });
+  await hook({ t: 'deal', dice: g.dice });
   for (const f of dealFlowers) await hook({ t: 'flower', p: f.p, tile: f.tile });
 
   let p = g.dealer;

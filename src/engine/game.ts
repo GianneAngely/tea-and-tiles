@@ -73,11 +73,15 @@ export class Game {
   firstTurn = true;
   lastDiscard: { tile: Tile; from: number } | null = null;
   over = false;
+  /** the two dice rolled at the start of each hand (the first roll of a game picks the first dealer) */
+  dice: [number, number] = [1, 1];
   private rand: () => number;
+  private diceRand: () => number;
 
   constructor(rules: Rules = DEFAULT_RULES, seed = Date.now()) {
     this.rules = rules;
     this.rand = rng(seed);
+    this.diceRand = rng(seed ^ 0x5eed0d1c); // own stream, so the walls stay the same for a seed
     for (let i = 0; i < 4; i++)
       this.players.push({ hand: [], melds: [], discards: [], flowers: [], score: START_SCORE, claimed: new Set(), lastDraw: null });
   }
@@ -88,6 +92,9 @@ export class Game {
 
   /** Fresh shuffled wall and 13 tiles each. Flowers are replaced right away. */
   deal(wall?: Tile[]): { p: number; tile: Tile }[] {
+    this.dice = [1 + Math.floor(this.diceRand() * 6), 1 + Math.floor(this.diceRand() * 6)];
+    // first hand of a game: count the total round the table from seat 0 (1 = seat 0, 2 = the next seat, ...)
+    if (this.handNo === 0 && this.dealerships === 0) this.dealer = (this.dice[0] + this.dice[1] - 1) % 4;
     this.wall = wall ?? buildWall(this.rules.flowers, this.rand);
     this.lastDiscard = null;
     this.firstTurn = true;

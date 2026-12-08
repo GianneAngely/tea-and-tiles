@@ -123,13 +123,13 @@ function nextToast() {
   setTimeout(() => { el.remove(); toastQueue.shift(); nextToast(); }, 2900);
 }
 
-function bubble(seat: number, text: string, cls = '') {
+function bubble(seat: number, text: string, cls = '', ms = 1100) {
   // the win banner goes over the table centre so it never hides the winner's flipped hand
   const [x, y] = cls === 'big' ? table.centerPoint() : table.seatPoint(seat);
   const el = h(`<div class="bubble ${cls}" style="left:${x}px;top:${y}px"><i class="bav" style="background-image:url(${AVATARS[seat]})"></i><span>${esc(text)}</span></div>`);
   $('#table').appendChild(el);
-  setTimeout(() => el.classList.add('out'), 1100 * speed());
-  setTimeout(() => el.remove(), 1500 * speed());
+  setTimeout(() => el.classList.add('out'), ms * speed());
+  setTimeout(() => el.remove(), (ms + 400) * speed());
 }
 
 function award(id: AwardId) {
@@ -341,17 +341,34 @@ function actionBar(html: string) {
   hud.classList.toggle('claiming', !!html);
 }
 
-/** Online rooms: seconds a player gets for a turn (and for a claim) before their bot plays for them. */
+/** Seconds a player gets for a turn (and for a claim) before their bot plays for them, offline and online. */
 const TURN_S = 20, CLAIM_S = 10;
 
-/** Starts the online ring on my badge; on timeout runs `fire`. Returns a stop function. No timer offline. */
+/** Counts down on my badge (ring + seconds); on timeout runs `fire`. Offline it stops while the game is paused. */
 function turnTimer(secs: number, fire: () => void): () => void {
-  if (!room) return () => {};
-  ui.timer = { seat: 0, secs };
-  const h = setTimeout(() => { ui.timer = null; fire(); }, secs * 1000);
-  // a soft tick each second for the last five
-  const ticks = [5, 4, 3, 2, 1].filter((n) => n < secs).map((n) => setTimeout(() => sfx('tick', n === 1 ? 1.25 : 1), (secs - n) * 1000));
-  return () => { clearTimeout(h); ticks.forEach(clearTimeout); if (ui.timer) { ui.timer = null; draw(); } };
+  const tm = { seat: 0, secs, left: secs };
+  ui.timer = tm;
+  let last = performance.now();
+  const iv = setInterval(() => {
+    const now = performance.now(), dt = (now - last) / 1000;
+    last = now;
+    if (paused && !room) return;
+    const before = Math.ceil(tm.left);
+    tm.left = Math.max(0, tm.left - dt);
+    const n = Math.ceil(tm.left);
+    // a soft tick each second for the last five
+    if (n !== before && n >= 1 && n <= 5) sfx('tick', n === 1 ? 1.25 : 1);
+    if (tm.left <= 0) { clearInterval(iv); if (ui.timer === tm) ui.timer = null; fire(); return; }
+    // only the badge changes: ring, number and the warm colour
+    const b = document.querySelector<HTMLElement>('.badge.seat0');
+    if (b && ui.timer === tm) {
+      b.style.setProperty('--tleft', (tm.left / secs).toFixed(3));
+      b.classList.toggle('warn', n <= 5);
+      const c = b.querySelector('.tclock');
+      if (c && c.textContent !== String(n)) c.textContent = String(n);
+    }
+  }, 100);
+  return () => { clearInterval(iv); if (ui.timer === tm) { ui.timer = null; draw(); } };
 }
 
 const SORT_SVG = '<svg viewBox="0 0 24 24"><path d="M4 7h9M4 12h6M4 17h3M17 5v14M14 16l3 3 3-3"/></svg>';
@@ -547,6 +564,18 @@ function makeHook(my: number) {
         playMusic(g.dealerships % 4 === 3 && g.roundWind === (g.rules.length === 'full' ? 1 : 0) ? 'late' : 'game');
         // no draw() yet: the hands are already dealt in the model, the tiles must stay in the rising walls
         if (auto) { rumble(); await wait(table.rise()); await gate(my); }
+        // dice in the centre dome decide who starts (the host rolls; guests get the same values)
+        {
+          const dice = e.dice ?? g.dice;
+          g.dice = dice; // guests: the host's roll
+          if (table instanceof Table3D) {
+            [0, 260, 620].forEach((ms, i) => setTimeout(() => sfx('settle', 1.5 - i * 0.08), ms));
+            await wait(table.rollDice(dice));
+            await gate(my);
+          }
+          const n = dice[0] + dice[1];
+          bubble(g.dealer, g.dealer === 0 ? t('diceYou', { n }) : t('diceThem', { n }), '', 1700);
+        }
         await wait(60);
         // stagger the deal
         const order: number[] = [];
@@ -829,8 +858,10 @@ function confetti() {
 
 // ---------------------------------------------------------------- modal plumbing
 function openModal(html: string, dismissable = true, onClose?: () => void) {
+  // already open (next page, a tab, a sub-panel): swap the content in place, no entrance replay
+  const swap = modal.classList.contains('open') || performance.now() - modalClosedAt < 80;
   modal.innerHTML = `<div class="scrim"></div>${html}`;
-  modal.className = 'open';
+  modal.className = swap ? 'open swap' : 'open';
   const p = modal.querySelector<HTMLElement>('.panel');
   if (p && !p.matches('.result, .custom')) framePanel(p);
   if (dismissable) {
@@ -853,7 +884,9 @@ function framePanel(p: HTMLElement) {
   p.insertBefore(body, mid[0]);
   body.append(...mid);
 }
+let modalClosedAt = -1e9;
 function closeModal() {
+  if (modal.classList.contains('open')) modalClosedAt = performance.now();
   modal.className = '';
   modal.innerHTML = '';
 }
@@ -907,7 +940,8 @@ function toTitle() {
   hud.innerHTML = '';
   playMusic('title');
   const dailyDone = data.stats.lastDaily === todayKey();
-  screen.className = 'title';
+  // already on the title (language switch, a setting): redraw in place without replaying the entrance
+  screen.className = screen.classList.contains('title') ? 'title still' : 'title';
   screen.innerHTML = `
     <div class="title-art"></div>
     <div class="title-top">

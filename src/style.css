@@ -62,11 +62,10 @@ body.ingame #table { visibility: visible; }
   content: ''; position: absolute; left: 3px; right: 3px; top: 1px; bottom: 16px; border-radius: 13px;
   pointer-events: none; opacity: 0; transition: opacity .2s;
 }
-.tile.glow::after { opacity: 1; box-shadow: 0 0 0 5px #ffd76a, 0 0 26px 8px rgba(255, 215, 106, .75); animation: glow 1.2s ease-in-out infinite alternate; }
+.tile.glow::after { opacity: 1; box-shadow: 0 0 0 5px #ffd76a, 0 0 26px 8px rgba(255, 215, 106, .75); }
 .tile.hint::after { opacity: 1; box-shadow: 0 0 0 5px #7fe0b0, 0 0 22px 6px rgba(127, 224, 176, .7); }
 .tile.sel::after { opacity: 1; box-shadow: 0 0 0 4px rgba(255,255,255,.9), 0 10px 26px rgba(0,0,0,.35); }
 .tile.wintile::after { opacity: 1; box-shadow: 0 0 0 6px var(--gold), 0 0 30px 10px rgba(214,167,46,.7); }
-@keyframes glow { from { filter: brightness(1); } to { filter: brightness(1.25); } }
 .tile.disc.last::before {
   content: ''; position: absolute; left: 50%; top: -24px; width: 0; height: 0; margin-left: -12px;
   border: 12px solid transparent; border-top: 16px solid #ffd76a; filter: drop-shadow(0 2px 2px rgba(0,0,0,.4));
@@ -243,7 +242,7 @@ body.ingame .badge { display: flex; }
   box-shadow: 0 30px 80px rgba(0,0,0,.5), inset 0 0 0 1px rgba(255,255,255,.6), inset 0 -4px 0 var(--line);
   animation: rise .32s cubic-bezier(.2,1.25,.4,1);
 }
-@keyframes rise { from { opacity: 0; transform: translateY(24px) scale(.96); } }
+
 /* every panel: header (close, title, tabs) | scrolling body | pinned footer (dots, buttons). Equal margin to the view on all sides. */
 #modal { padding: 16px; }
 .panel { max-height: min(calc(var(--vh, 100vh) - 32px), calc(100dvh - 32px)); }
@@ -607,7 +606,9 @@ body.gl3d .badge.won { background: linear-gradient(180deg, #f2cf6a, #d6a72e); }
 .panel > h2::before, .panel > h2::after { content: ''; width: 26px; height: 10px; flex: none; opacity: .85;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 10'%3E%3Cpath d='M1 5h14' stroke='%23d6a72e' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M19 1l4 4-4 4-4-4z' fill='%23e0703a'/%3E%3C/svg%3E") center / contain no-repeat; }
 .panel > h2::after { transform: scaleX(-1); }
-@keyframes rise { from { opacity: 0; transform: translateY(28px) scale(.94); filter: blur(4px); } 60% { filter: none; } }
+/* panels slide in fully opaque (no fade, no blur); a panel that replaces another (next page, tab, sub-panel) just swaps */
+@keyframes rise { from { transform: translateY(18px) scale(.97); } }
+#modal.swap .panel, #modal.swap .scrim { animation: none; }
 .btn.primary { background: linear-gradient(180deg, #ec8550, var(--accent)); box-shadow: inset 0 -4px 0 var(--accent-d), inset 0 1px 0 rgba(255,255,255,.35), 0 6px 14px rgba(194,90,40,.28); }
 .btn { background: linear-gradient(180deg, #fff, #fbf6ec); }
 .srow:last-of-type { border-bottom: 0; }
@@ -634,6 +635,7 @@ body.gl3d .badge.won { background: linear-gradient(180deg, #f2cf6a, #d6a72e); }
 .title-card .logo { animation: logoIn .9s cubic-bezier(.2,1.3,.4,1) both; }
 .title-card .logo-sub { animation: logoIn .9s .12s cubic-bezier(.2,1.3,.4,1) both; }
 .title-card .menu-btns { animation: logoIn .9s .22s cubic-bezier(.2,1.2,.4,1) both; }
+.still .title-card .logo, .still .title-card .logo-sub, .still .title-card .menu-btns { animation: none; }
 @keyframes logoIn { from { opacity: 0; transform: translateY(18px); } }
 @media (prefers-reduced-motion: reduce) { .title-art::before, .title-glints { display: none; } .title-art { transition: none; } }
 /* phone landscape: compact badges like portrait */
@@ -690,20 +692,25 @@ body.reveal .helper-strip { visibility: hidden; }
 .lobby .wait { color: var(--ink-soft); font-weight: 700; }
 .hb-mic.on { background: rgba(47,138,95,.85); }
 .badge.mic::after { content: ''; position: absolute; left: 34px; top: -4px; width: 16px; height: 16px; border-radius: 50%; background: #2f8a5f url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round'%3E%3Crect x='9' y='3' width='6' height='11' rx='3'/%3E%3Cpath d='M6 11a6 6 0 0 0 12 0M12 17v4'/%3E%3C/svg%3E") center/11px no-repeat; box-shadow: 0 0 0 2px rgba(0,0,0,.25); }
-.badge.speaking .av { box-shadow: 0 0 0 3px #3fae7a, 0 0 16px 4px rgba(63,174,122,.7); animation: talk .6s ease-in-out infinite alternate; }
-@keyframes talk { to { box-shadow: 0 0 0 4px #5fd39a, 0 0 22px 6px rgba(63,174,122,.85); } }
-@media (prefers-reduced-motion: reduce) { .badge.speaking .av { animation: none; } }
+.badge.speaking .av { box-shadow: 0 0 0 3px #3fae7a, 0 0 16px 4px rgba(63,174,122,.7); }
 
-/* online turn timer: a ring around the avatar that runs down */
-@property --tleft { syntax: '<number>'; inherits: false; initial-value: 1; }
+/* turn timer: a ring around the avatar that runs down, plus the seconds in a chip above the badge.
+   Last 5 s: a warm coral instead of gold (a colour change only, nothing blinks). */
 .badge.timer::before {
   content: ''; position: absolute; left: 1px; top: 50%; width: 52px; height: 52px; margin-top: -26px; border-radius: 50%; pointer-events: none;
-  background: conic-gradient(#ffd76a calc(var(--tleft) * 360deg), rgba(255,255,255,.14) 0);
+  background: conic-gradient(var(--tc, #ffd76a) calc(var(--tleft, 1) * 360deg), rgba(255,255,255,.14) 0);
   -webkit-mask: radial-gradient(circle, transparent 22px, #000 23px); mask: radial-gradient(circle, transparent 22px, #000 23px);
-  animation: tleft linear forwards; animation-duration: calc(var(--secs, 20) * 1s);
 }
 .port .badge.timer::before { left: 0; top: 0; margin-top: 0; width: 42px; height: 42px; -webkit-mask: radial-gradient(circle, transparent 17px, #000 18px); mask: radial-gradient(circle, transparent 17px, #000 18px); }
-@keyframes tleft { from { --tleft: 1; } to { --tleft: 0; } }
+.badge.warn { --tc: #ef7d4a; }
+.badge .tclock {
+  position: absolute; left: 50%; bottom: calc(100% + 6px); transform: translateX(-50%); pointer-events: none;
+  min-width: 34px; height: 28px; padding: 0 9px; border-radius: 14px; box-sizing: border-box;
+  display: grid; place-items: center; font: 800 16px/1 var(--font-d); font-variant-numeric: tabular-nums;
+  background: #fff4d8; color: #5a3d12; box-shadow: 0 0 0 2px var(--tc, #ffd76a), 0 6px 14px rgba(0,0,0,.3);
+  transition: background-color .5s, color .5s, box-shadow .5s;
+}
+.badge.warn .tclock { background: #ef7d4a; color: #fff; }
 
 /* claim choices next to the tapped discard */
 .claimpop {
@@ -711,7 +718,7 @@ body.reveal .helper-strip { visibility: hidden; }
   background: var(--paper); box-shadow: 0 14px 34px rgba(0,0,0,.4), inset 0 -3px 0 var(--line); animation: popin .18s ease-out;
 }
 .claimpop .act { min-width: 72px; height: 46px; font-size: 16px; padding: 0 14px; }
-@keyframes popin { from { opacity: 0; transform: translateY(8px) scale(.96); } }
+@keyframes popin { from { transform: translateY(8px) scale(.96); } }
 .act.discard { background: #c4553a; }
 
 /* Android app: already immersive, so no fullscreen buttons */

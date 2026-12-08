@@ -33,3 +33,4 @@ report/refs-autotable/
 report/review/
 release/desktop/
 *.apk
+qa/

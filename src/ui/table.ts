@@ -25,8 +25,18 @@ export interface UIState {
   drawId?: number | null;
   /** discard that can be claimed (tap it for the choices) */
   claimId?: number | null;
-  /** online turn timer: seat and seconds for the ring */
-  timer?: { seat: number; secs: number } | null;
+  /** turn / claim timer: seat, total seconds and seconds left (ring + number on that seat's badge) */
+  timer?: { seat: number; secs: number; left: number } | null;
+}
+
+/** Turn timer on a badge: ring fill, soft warning colour for the last 5 s; returns the number chip (or ''). */
+export function timerBadge(b: HTMLElement, s: number, ui: UIState): string {
+  const tm = ui.timer?.seat === s ? ui.timer : null;
+  b.classList.toggle('timer', !!tm);
+  b.classList.toggle('warn', !!tm && Math.ceil(tm.left) <= 5);
+  if (!tm) return '';
+  b.style.setProperty('--tleft', (tm.left / tm.secs).toFixed(3));
+  return `<div class="tclock">${Math.ceil(tm.left)}</div>`;
 }
 
 /** Own hand in the player's order; the drawn tile keeps a small gap while it is still the rightmost. */
@@ -374,10 +384,10 @@ export class Table {
       b.classList.toggle('won', ui.winner === s);
       b.classList.toggle('mic', (ui.talk?.[s] ?? 0) > 0);
       b.classList.toggle('speaking', ui.talk?.[s] === 2);
-      if (b.classList.toggle('timer', ui.timer?.seat === s)) b.style.setProperty('--secs', String(ui.timer!.secs));
+      const clock = timerBadge(b, s, ui);
       b.innerHTML = `<div class="av" style="background-image:url(${ui.avatars[s]})"></div>` +
         `<div class="bd"><div class="nm">${ui.names[s]}</div><div class="sc">${pl.score.toLocaleString()}</div></div>` +
-        `<div class="wd${g.dealer === s ? ' dealer' : ''}" title="${g.dealer === s ? t('dealer') : ''}">${glyphSVG(winds[g.seatWind(s)])}</div>`;
+        `<div class="wd${g.dealer === s ? ' dealer' : ''}" title="${g.dealer === s ? t('dealer') : ''}">${glyphSVG(winds[g.seatWind(s)])}</div>` + clock;
     }
   }
 

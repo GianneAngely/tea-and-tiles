@@ -12,7 +12,7 @@ import {
 } from '../render/tableTex';
 import { t, type Key } from './i18n';
 import type { Theme } from './theme';
-import { ownHand, type Layout, type UIState } from './table';
+import { ownHand, timerBadge, type Layout, type UIState } from './table';
 
 export const STRIP_H = 40;
 
@@ -38,7 +38,7 @@ function safeBottom() {
 type Quality = 'high' | 'low';
 
 interface Pose { p: THREE.Vector3; q: THREE.Quaternion; s: number; rig: boolean }
-interface Anim { fp: THREE.Vector3; fq: THREE.Quaternion; fs: number; t0: number; dur: number; lift: number; bounce: boolean }
+interface Anim { fp: THREE.Vector3; fq: THREE.Quaternion; fs: number; t0: number; dur: number; lift: number; bounce: boolean; out?: boolean }
 interface TileObj {
   id: number; k: number; idx: number;
   g: THREE.Group;
@@ -61,6 +61,8 @@ const Y = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(1, 0, 0);
 const qYaw = (s: number) => new THREE.Quaternion().setFromAxisAngle(Y, (s * Math.PI) / 2);
 const qx = (deg: number) => new THREE.Quaternion().setFromAxisAngle(X, (deg * Math.PI) / 180);
 const easeIO = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2);
+// ease out: hand tiles sliding aside start at speed, so a retarget mid-slide never stalls
+const easeOut = (u: number) => 1 - Math.pow(1 - u, 3);
 // ease out with a small overshoot: the settle bump when a wall locks into place
 const easeBack = (u: number) => { const c = 1.6; return 1 + (c + 1) * Math.pow(u - 1, 3) + c * Math.pow(u - 1, 2); };
 // auto-table timeline (seconds from the start of the rise)
@@ -69,6 +71,19 @@ const HUB_R = 2.6; // the round centre hub (lifts like a real auto table)
 const HUB_LIFT = 0.95;
 const SWEEP = { up: 0.3, wave: 0.16, side: 0.04, drop: 0.2, down: 0.2 }; // hub up, tiles slide into the hole in waves, hub down
 const RISE_END = RISE.first + RISE.gap * 3 + RISE.dur + RISE.close;
+// dice dome in the middle of the hub
+const DOME_R = 1.12, DIE = 0.5;
+const DICE_REST: [number, number][] = [[-0.31, 0.08], [0.31, -0.05]];
+/** value -> face normal (opposite faces add up to 7) */
+const DIE_FACES: [number, THREE.Vector3][] = [
+  [1, new THREE.Vector3(0, 1, 0)], [6, new THREE.Vector3(0, -1, 0)], [2, new THREE.Vector3(1, 0, 0)],
+  [5, new THREE.Vector3(-1, 0, 0)], [3, new THREE.Vector3(0, 0, 1)], [4, new THREE.Vector3(0, 0, -1)],
+];
+/** orientation that puts face `v` on top, turned `yaw` radians */
+function diceFaceUp(v: number, yaw: number) {
+  const n = DIE_FACES.find(([k]) => k === v)![1];
+  return new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw).multiply(new THREE.Quaternion().setFromUnitVectors(n, new THREE.Vector3(0, 1, 0)));
+}
 const DROP = 1.9; // how far below the felt the walls start
 
 /** Seat-local (lateral, height, radial) to world. Lateral grows to the owner's right; radial grows away from the centre. */
@@ -90,7 +105,9 @@ const CAST: Record<number, { name: string; h: number; lx: number }> = { 1: { nam
 const CAST_R = FELT + RIM + 0.45; // radial distance: behind the rim, so the table edge hides the lower body
 const RIM_TOP = 0.48;
 /** Foot of a seated friend's sprite: a little below the rim top, so only the paws rest on the wood. */
-const castBase = (s: number, y = 0) => seatPos(s, CAST[s].lx, RIM_TOP - CAST[s].h * 0.1 + y, CAST_R);
+const castBase = (s: number, y = 0) => seatPos(s, CAST[s].lx, RIM_TOP - CAST[s].h * 0.04 + castLift[s] + y, CAST_R);
+/** Per seat: how far a friend sits up so the paws clear the tiles in front of them from the current camera (Seat view). */
+const castLift = [0, 0, 0, 0];
 type CastObj = { sp: THREE.Sprite; idle: THREE.Texture; happy: THREE.Texture; shadow: THREE.Mesh; h: number; react: number; cheer: number };
 export type View = 'seat' | 'top';
 
@@ -109,7 +126,12 @@ export class Table3D {
   /** a hand tile was flicked or dragged up toward the table */
   onFlick: (id: number) => void = () => {};
   /** hand tile being dragged sideways: rig x of the pointer */
-  private drag: { id: number; x: number; y: number; to: number } | null = null;
+  private drag: { id: number; x: number; y: number; to: number; off: number } | null = null;
+  /** the dragged tile's pose (set by render, applied every frame so it tracks the pointer 1:1) and where it was grabbed */
+  private dragPose: Pose | null = null;
+  private dragFrom: { p: THREE.Vector3; s: number } | null = null;
+  private dragDirty = false;
+  private dragStartReal = 0;
   private press: { id: number; x0: number; y0: number; t0: number; mode: '' | 'move' | 'up' | 'pull'; pid: number } | null = null;
 
   private renderer: THREE.WebGLRenderer;
@@ -312,6 +334,7 @@ export class Table3D {
     top.rotation.x = -Math.PI / 2;
     top.position.y = 0.405;
     this.hub.add(column, disc, rimRing, top);
+    this.buildDice();
     this.scene.add(this.hub);
     // the slots the walls rise out of: a dark recessed slit along each wall line, hidden until a shuffle
     const sc = document.createElement('canvas');
@@ -422,8 +445,17 @@ export class Table3D {
         const R = this.rigInfo, rect = cv.getBoundingClientRect();
         const x = ((e.clientX - rect.left) / rect.width - 0.5) * R.vw / this.rig.scale.x;
         const y = (-dy / rect.height) * R.vh / this.rig.scale.y;
-        this.drag = { id: pr.id, x, y: pr.mode === 'up' ? Math.max(0, y) : Math.max(0, Math.min(y, TL * R.sH * 0.4)), to: this.drag?.to ?? -1 };
-        if (this.game && this.uiState) this.render(this.game, this.uiState);
+        if (!this.drag) {
+          // keep the grab point under the finger: the tile centre stays at the same offset from the pointer
+          const tx = o.g.parent === this.rig ? o.g.position.x : x;
+          this.drag = { id: pr.id, x, y: 0, to: -1, off: tx - x };
+          this.dragStartReal = performance.now() / 1000;
+          this.dragFrom = { p: o.g.position.clone(), s: o.g.scale.x };
+        }
+        this.drag.x = x;
+        this.drag.y = pr.mode === 'up' ? Math.max(0, y) : Math.max(0, Math.min(y, TL * R.sH * 0.4));
+        // re-layout once per frame, not per pointer event
+        this.dragDirty = true;
       }
     });
     const release = (e: PointerEvent, cancel = false) => {
@@ -431,7 +463,7 @@ export class Table3D {
       if (!pr || e.pointerId !== pr.pid) return;
       this.press = null;
       const drag = this.drag;
-      this.drag = null;
+      this.drag = null; this.dragPose = null; this.dragFrom = null; this.dragDirty = false;
       const dy = e.clientY - pr.y0, dt = performance.now() - pr.t0;
       const o = this.tiles.get(pr.id);
       if (cancel) { if (drag && this.game && this.uiState) this.render(this.game, this.uiState); return; }
@@ -452,6 +484,93 @@ export class Table3D {
   }
 
   // ------------------------------------------------------------ props
+  // ------------------------------------------------------------ dice dome (centre hub, like an auto table)
+  private dice: THREE.Group[] = [];
+  private diceRoll: { t0: number; dur: number; from: { a: number; w: number; axis: THREE.Vector3 }[]; q: THREE.Quaternion[] } | null = null;
+  private diceQ: THREE.Quaternion[] = [];
+
+  private buildDice() {
+    const y0 = 0.405;
+    // a low clear glass dome on a brass ring
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(DOME_R, 48, 16, 0, Math.PI * 2, 0, Math.PI / 2),
+      new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.04, metalness: 0, clearcoat: 1, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    dome.scale.y = 0.72;
+    dome.position.y = y0;
+    dome.renderOrder = 2;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(DOME_R, 0.045, 8, 64), new THREE.MeshPhysicalMaterial({ color: 0xd9ae55, metalness: 1, roughness: 0.3 }));
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = y0 + 0.02;
+    const bed = new THREE.Mesh(new THREE.CircleGeometry(DOME_R - 0.02, 48), new THREE.MeshStandardMaterial({ color: 0x1a2a26, roughness: 0.85 }));
+    bed.rotation.x = -Math.PI / 2;
+    bed.position.y = y0 + 0.004;
+    bed.receiveShadow = true;
+    this.hub.add(bed, ring, dome);
+    // two dice, one red, one blue, with ivory pips (geometry, so nothing to redraw after a GPU reset)
+    const pipGeo = new THREE.CircleGeometry(DIE * 0.1, 16);
+    const pipMat = new THREE.MeshStandardMaterial({ color: 0xfff6e6, roughness: 0.5 });
+    const P = DIE * 0.25;
+    const layouts: Record<number, [number, number][]> = {
+      1: [[0, 0]], 2: [[-P, -P], [P, P]], 3: [[-P, -P], [0, 0], [P, P]], 4: [[-P, -P], [P, -P], [-P, P], [P, P]],
+      5: [[-P, -P], [P, -P], [0, 0], [-P, P], [P, P]], 6: [[-P, -P], [-P, 0], [-P, P], [P, -P], [P, 0], [P, P]],
+    };
+    [0xc8442f, 0x2f5fa8].forEach((col, i) => {
+      const g = new THREE.Group();
+      const body = new THREE.Mesh(new RoundedBoxGeometry(DIE, DIE, DIE, 3, DIE * 0.16), new THREE.MeshPhysicalMaterial({ color: col, roughness: 0.32, clearcoat: 0.6 }));
+      body.castShadow = true;
+      g.add(body);
+      for (const [v, n] of DIE_FACES) {
+        // face frame: normal n, two in-plane axes
+        const a = Math.abs(n.y) > 0.5 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+        const b = new THREE.Vector3().crossVectors(n, a);
+        const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+        for (const [u, w] of layouts[v]) {
+          const m = new THREE.Mesh(pipGeo, pipMat);
+          m.position.copy(n).multiplyScalar(DIE / 2 + 0.002).addScaledVector(a, u).addScaledVector(b, w);
+          m.quaternion.copy(q);
+          g.add(m);
+        }
+      }
+      g.position.set(DICE_REST[i][0], y0 + DIE / 2, DICE_REST[i][1]);
+      const q0 = diceFaceUp(i ? 2 : 5, i * 0.6);
+      g.quaternion.copy(q0);
+      this.diceQ.push(q0);
+      this.dice.push(g);
+      this.hub.add(g);
+    });
+  }
+
+  /** Roll the two dice inside the dome; they settle showing `vals`. Returns the length in ms. */
+  rollDice(vals: [number, number]) {
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const dur = calm ? 0.01 : 1.5;
+    this.diceQ = vals.map((v, i) => diceFaceUp(v, (Math.random() - 0.5) * 0.5 + i * 0.15));
+    this.diceRoll = {
+      t0: this.clock, dur,
+      from: [0, 1].map((i) => ({ a: Math.random() * Math.PI * 2 + i * Math.PI, w: (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 2), axis: new THREE.Vector3(Math.random() - 0.5, 0.4, Math.random() - 0.5).normalize() })),
+      q: this.diceQ.map((q) => q.clone()),
+    };
+    return Math.round(dur * 1000 / this.timeScale) + 250;
+  }
+
+  private frameDice(now: number) {
+    const r = this.diceRoll;
+    if (!r) return;
+    const u = Math.min(1, (now - r.t0) / r.dur);
+    const e = easeOut(u);
+    const y0 = 0.405 + DIE / 2;
+    this.dice.forEach((g, i) => {
+      const f = r.from[i];
+      // swirl in toward the rest spot, a few shrinking hops, and a tumble that slows to the final face
+      const rad = 0.38 * (1 - e);
+      const ang = f.a + f.w * e;
+      g.position.set(DICE_REST[i][0] + Math.cos(ang) * rad, y0 + Math.abs(Math.sin(e * Math.PI * 3)) * 0.2 * (1 - e), DICE_REST[i][1] + Math.sin(ang) * rad);
+      g.quaternion.copy(r.q[i]).premultiply(new THREE.Quaternion().setFromAxisAngle(f.axis, (1 - e) * Math.PI * 5));
+    });
+    if (u >= 1) this.diceRoll = null;
+  }
+
   private buildCast() {
     const loader = new THREE.TextureLoader();
     const shadowTex = new THREE.CanvasTexture(softDot());
@@ -773,7 +892,7 @@ export class Table3D {
     // Seat view: 35° at 16:9, a little steeper on taller screens so the table fills them
     let elev = THREE.MathUtils.degToRad(seatV ? (land ? Math.max(30, Math.min(44, 35 + (16 / 9 - W / H) * 30)) : 50) : land ? 44 : 74);
     // portrait: the near edge of the table may run under the hand; only far/side hands and my pond must show
-    const pts = seatV ? [
+    const mkPts = () => seatV ? [
       // Seat view: the three standing hands, the friends' heads behind them, and my pond in front of my hand
       new THREE.Vector3(-7.4, TL, -HAND_R), new THREE.Vector3(7.4, TL, -HAND_R),
       new THREE.Vector3(HAND_R + 0.3, TL, -7.4), new THREE.Vector3(HAND_R + 0.3, 0, -4), new THREE.Vector3(-HAND_R - 0.3, TL, -7.4), new THREE.Vector3(-HAND_R - 0.3, 0, -4),
@@ -790,6 +909,7 @@ export class Table3D {
       new THREE.Vector3(HAND_R + 0.5, TL, -8), new THREE.Vector3(HAND_R + 0.5, TL, 8), new THREE.Vector3(-HAND_R - 0.5, TL, -8), new THREE.Vector3(-HAND_R - 0.5, TL, 8),
       new THREE.Vector3(-WALL_R, 0, WALL_R + 0.9), new THREE.Vector3(WALL_R, 0, WALL_R + 0.9),
     ];
+    let pts = mkPts();
     const topLim = seatV ? (land ? 0.93 : 0.8) : land ? 0.9 : 0.84;
     const fits = (tz: number, d: number) => {
       const look = new THREE.Vector3(0, 0, tz);
@@ -813,6 +933,7 @@ export class Table3D {
       }
       return b;
     };
+    const fitAll = () => {
     best = closest();
     // with that distance, centre the table between the top bar and the hand
     {
@@ -825,6 +946,19 @@ export class Table3D {
         const m = Math.min(topLim - top, bot - rigTopNdc);
         if (m > bestM) { bestM = m; best = { tz, d }; }
       }
+    }
+    };
+    castLift.fill(0);
+    if (seatV) pts = mkPts();
+    fitAll();
+    if (seatV) {
+      // friends sit up until their paws show over the standing hands and walls in front of them, then refit
+      const C = new THREE.Vector3(0, Math.sin(elev) * best.d, best.tz + Math.cos(elev) * best.d);
+      for (const s of [1, 2, 3]) castLift[s] = this.castClear(C, s);
+      pts = mkPts();
+      fitAll();
+      const C2 = new THREE.Vector3(0, Math.sin(elev) * best.d, best.tz + Math.cos(elev) * best.d);
+      for (const s of [1, 2, 3]) castLift[s] = Math.max(castLift[s], this.castClear(C2, s));
     }
     this.camBase.look.set(0, 0, best.tz);
     this.camBase.pos.set(0, Math.sin(elev) * best.d, best.tz + Math.cos(elev) * best.d);
@@ -876,6 +1010,30 @@ export class Table3D {
 
   private tweenCam = false;
 
+  /** Lift for seated friend s so the line from the camera C to the paws passes over every standing hand and wall. */
+  private castClear(C: THREE.Vector3, s: number) {
+    const B = seatPos(s, CAST[s].lx, 0, CAST_R);
+    const base = RIM_TOP - CAST[s].h * 0.04;
+    let need = base;
+    // (radial distance, top height, half length) of the far hands (seats 1-3) and of every wall (two tiles high)
+    const occ: [number, number, number, number][] = [];
+    for (let k = 0; k < 4; k++) {
+      if (k) occ.push([k, HAND_R, TL, 7.6]);
+      occ.push([k, WALL_R, TT * 2, 9.4]);
+    }
+    for (const [k, r, hgt, half] of occ) {
+      const a = (k * Math.PI) / 2, rx = Math.sin(a), rz = Math.cos(a);
+      const rc = C.x * rx + C.z * rz, rb = B.x * rx + B.z * rz;
+      if (Math.abs(rb - rc) < 1e-6) continue;
+      const t = (r - rc) / (rb - rc);
+      if (t <= 0.02 || t >= 1) continue;
+      const px = C.x + (B.x - C.x) * t, pz = C.z + (B.z - C.z) * t;
+      if (Math.abs(px * Math.cos(a) - pz * Math.sin(a)) > half) continue;
+      need = Math.max(need, C.y + (hgt + 0.3 - C.y) / t);
+    }
+    return Math.min(CAST[s].h * 0.4, Math.max(0, need - base));
+  }
+
   render(g: Game, ui: UIState) {
     this.game = g; this.uiState = ui;
     const seen = new Set<number>();
@@ -906,14 +1064,18 @@ export class Table3D {
         const ms = sc * 0.8, mstep = 1.0 * ms;
         const meldN = pl.melds.reduce((a, m) => a + m.tiles.length, 0);
         const meldW = meldN * mstep + pl.melds.length * 0.2 * ms;
-        const handW = order.length * step + (drawn !== null ? gap : 0);
+        const dr = this.drag && order.some((tl) => tl.id === this.drag!.id) ? this.drag : null;
+        const handW = order.length * step + (drawn !== null && !dr ? gap : 0);
         const total = R.land && meldN ? handW + 0.8 * sc + meldW : handW;
         let x = -total / 2;
         // a tile being dragged follows the pointer; the others slide apart where it would land
-        const dr = this.drag && order.some((tl) => tl.id === this.drag!.id) ? this.drag : null;
         if (dr) {
           const rest = order.filter((tl) => tl.id !== dr.id);
-          const to = Math.max(0, Math.min(rest.length, Math.round((dr.x - (-total / 2 + step / 2)) / step)));
+          // slot under the tile centre, with a little hysteresis so the gap never flickers between two slots
+          const f = (dr.x + dr.off - (-total / 2 + step / 2)) / step;
+          let to = Math.round(f);
+          if (dr.to >= 0 && Math.abs(f - dr.to) < 0.62) to = dr.to;
+          to = Math.max(0, Math.min(rest.length, to));
           dr.to = to;
           const moving = order.find((tl) => tl.id === dr.id)!;
           rest.splice(to, 0, moving);
@@ -925,8 +1087,10 @@ export class Table3D {
           let yb = R.bottom;
           if (ui.selected === tl.id) yb += TL * sc * 0.2;
           if (ui.winner === 0 && ui.reveal) yb += TL * sc * 0.08;
-          const pose = dr && dr.id === tl.id ? rigPose(dr.x, R.bottom + dr.y + TL * sc * 0.12, sc * 1.06) : rigPose(x + step / 2, yb, sc);
-          set(tl.id, pose, { mine: true, can: ui.canDiscard, glow: glowOf(tl.id) });
+          if (dr && dr.id === tl.id) {
+            this.dragPose = rigPose(dr.x + dr.off, R.bottom + dr.y + TL * sc * 0.12, sc * 1.06);
+            set(tl.id, this.dragPose, { mine: true, can: ui.canDiscard, glow: glowOf(tl.id) });
+          } else set(tl.id, rigPose(x + step / 2, yb, sc), { mine: true, can: ui.canDiscard, glow: glowOf(tl.id) });
           x += step;
         });
         // own melds: same row on the right (landscape) or a row above, right aligned (portrait)
@@ -992,11 +1156,17 @@ export class Table3D {
     if (ui.winner !== null && ui.reveal && this.winAt < 0) this.celebrate(ui.winner);
     if (!ui.reveal) this.winAt = -1;
     this.updateConsole(g, ui);
-    this.renderBadges(g, ui);
+    // badges do not move while a hand tile is dragged: skip the DOM work on those per-frame re-layouts
+    if (!this.drag) this.renderBadges(g, ui);
   }
 
   private target(o: TileObj, pose: Pose) {
     const cur = o.pose;
+    if (this.drag && this.drag.id === o.id && pose === this.dragPose) {
+      if (o.g.parent !== this.rig) this.rig.attach(o.g);
+      o.pose = pose; o.anim = null;
+      return;
+    }
     if (cur && cur.rig === pose.rig && cur.p.distanceToSquared(pose.p) < 1e-6 && cur.q.angleTo(pose.q) < 1e-3 && Math.abs(cur.s - pose.s) < 1e-4) return;
     // reparent between the world and the camera rig, keeping the world transform
     const parent = pose.rig ? this.rig : this.scene;
@@ -1006,9 +1176,10 @@ export class Table3D {
     o.anim = {
       fp: o.g.position.clone(), fq: o.g.quaternion.clone(), fs: o.g.scale.x,
       t0: this.clock + o.delay,
-      dur: far ? 0.42 : 0.16,
+      dur: far ? 0.42 : pose.rig ? 0.22 : 0.16,
       lift: far ? Math.min(2.4, 0.5 + dist * 0.08) * (pose.rig ? 0.1 : 1) : 0,
       bounce: far && !pose.rig,
+      out: !far && !!pose.rig,
     };
     o.delay = 0;
     o.pose = pose;
@@ -1104,10 +1275,10 @@ export class Table3D {
       b.classList.toggle('speaking', ui.talk?.[s] === 2);
       // Seat view on smaller screens: compact badges so they fit beside the seated friends
       b.classList.toggle('mini', this.view === 'seat' && s > 0 && this.L.land && this.L.W < 1200);
-      if (b.classList.toggle('timer', ui.timer?.seat === s)) b.style.setProperty('--secs', String(ui.timer!.secs));
+      const clock = timerBadge(b, s, ui);
       b.innerHTML = `<div class="av" style="background-image:url(${ui.avatars[s]})"></div>` +
         `<div class="bd"><div class="nm">${ui.names[s]}</div><div class="sc">${pl.score.toLocaleString()}</div></div>` +
-        `<div class="wd${g.dealer === s ? ' dealer' : ''}" title="${g.dealer === s ? t('dealer') : ''}">${glyphSVG(winds[g.seatWind(s)])}</div>`;
+        `<div class="wd${g.dealer === s ? ' dealer' : ''}" title="${g.dealer === s ? t('dealer') : ''}">${glyphSVG(winds[g.seatWind(s)])}</div>` + clock;
       const hw = b.offsetWidth / 2 + 6, hh = b.offsetHeight / 2 + 6;
       const [ax, ay] = this.anchor(s);
       // nearest spot to the seat anchor that covers no tile, pill or other badge
@@ -1256,19 +1427,34 @@ export class Table3D {
       if (this.game && this.uiState) this.renderBadges(this.game, this.uiState);
     }
     this.frameCast(now);
+    this.frameDice(now);
     {
       const o = this.uiState?.drawId != null ? this.tiles.get(this.uiState.drawId) : undefined;
       this.drawGlow.visible = !!o && !o.anim;
       if (o && !o.anim) {
         this.drawGlow.position.copy(o.g.position);
-        const p = 0.5 + 0.5 * Math.sin(now * 5);
-        this.drawGlow.scale.setScalar(2.6 + p * 0.5);
-        this.drawGlow.material.opacity = 0.55 + p * 0.35;
+        // steady glow (no pulsing)
+        this.drawGlow.scale.setScalar(2.85);
+        this.drawGlow.material.opacity = 0.75;
       }
     }
 
+    // dragging a hand tile: one re-layout per frame, and the dragged tile sits exactly at the pointer
+    if (this.dragDirty && this.game && this.uiState) { this.dragDirty = false; this.render(this.game, this.uiState); }
+    if (this.drag && this.dragPose && this.dragFrom) {
+      const o = this.tiles.get(this.drag.id);
+      if (o && o.g.parent === this.rig) {
+        // lift out of the row over 0.12 s; sideways it follows the pointer from the first frame
+        const k = easeOut(Math.min(1, (real - this.dragStartReal) / 0.12));
+        const P = this.dragPose.p;
+        o.g.position.set(P.x, this.dragFrom.p.y + (P.y - this.dragFrom.p.y) * k, P.z);
+        o.g.quaternion.copy(this.dragPose.q);
+        o.g.scale.setScalar(this.dragFrom.s + (this.dragPose.s - this.dragFrom.s) * k);
+      }
+    }
     // tile animation
     for (const o of this.order) {
+      if (this.drag && o.id === this.drag.id && this.dragPose) continue;
       if (o.sw) {
         const w = o.sw;
         if (w.pre && now < w.t0) {
@@ -1293,7 +1479,7 @@ export class Table3D {
       if (!p) continue;
       if (a) {
         const u = Math.max(0, Math.min(1, (now - a.t0) / a.dur));
-        const e = easeIO(u);
+        const e = a.out ? easeOut(u) : easeIO(u);
         o.g.position.lerpVectors(a.fp, p.p, e);
         o.g.position.y += Math.sin(Math.PI * u) * a.lift;
         o.g.quaternion.slerpQuaternions(a.fq, p.q, e);
@@ -1316,7 +1502,7 @@ export class Table3D {
         o.halo.visible = true;
         const m = o.halo.material as THREE.MeshBasicMaterial;
         m.color.set(o.glow === 'hint' ? 0x7fe0b0 : o.glow === 'win' ? 0xffc23a : 0xffd76a);
-        m.opacity = 0.65 + Math.sin(now * 5) * 0.3;
+        m.opacity = 0.8;
       } else if (o.halo) o.halo.visible = false;
     }
     // auto-table
@@ -1347,7 +1533,7 @@ export class Table3D {
     const hum = st >= 0 && st < RISE.first + RISE.gap * 3 ? Math.sin(Math.min(1, st / (RISE.first + RISE.gap * 3)) * Math.PI) : 0;
     this.hub.position.set(Math.sin(now * 61) * 0.012 * hum, this.hubY + Math.sin(now * 47) * 0.01 * hum, Math.cos(now * 53) * 0.012 * hum);
     this.hub.rotation.y = Math.sin(now * 37) * 0.006 * hum;
-    (this.hubGlow.material as THREE.MeshBasicMaterial).opacity = 0.35 * hum * (0.75 + 0.25 * Math.sin(now * 9));
+    (this.hubGlow.material as THREE.MeshBasicMaterial).opacity = 0.3 * hum;
     this.scene.updateMatrixWorld();
     // copy into the instanced bodies
     for (const o of this.order) {
@@ -1396,7 +1582,7 @@ export class Table3D {
     this.petals.visible = anyPetal;
 
     // ambience: lantern flicker, dust, steam
-    this.lanternLight.intensity = 5 + Math.sin(now * 7.3) * 0.6 + Math.sin(now * 13.1) * 0.4;
+    this.lanternLight.intensity = 5;
     if (this.dust.visible) {
       const pos = this.dust.geometry.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < pos.count; i++) {

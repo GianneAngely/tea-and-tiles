@@ -378,6 +378,28 @@ export function petalSprite(): HTMLCanvasElement {
 }
 
 /** Top of the centre console: round, tiles left, seat winds (rotated so each seat reads its own). */
+/** 7-segment digit (an LED read-out like a real auto table's counter); lit segments glow, unlit ones stay faintly visible. */
+function ledDigit(x: CanvasRenderingContext2D, d: string, cx: number, cy: number, h: number, on: string, off: string) {
+  const SEG: Record<string, string> = { '0': 'abcdef', '1': 'bc', '2': 'abged', '3': 'abgcd', '4': 'fgbc', '5': 'afgcd', '6': 'afgedc', '7': 'abc', '8': 'abcdefg', '9': 'abcdfg', ' ': '' };
+  const w = h * 0.52, t = h * 0.13, hw = w / 2, hh = h / 2;
+  const segs: Record<string, [number, number, number, number]> = {
+    a: [-hw + t * 0.6, -hh, w - t * 1.2, t], g: [-hw + t * 0.6, -t / 2, w - t * 1.2, t], d: [-hw + t * 0.6, hh - t, w - t * 1.2, t],
+    f: [-hw, -hh + t * 0.6, t, hh - t * 0.6], b: [hw - t, -hh + t * 0.6, t, hh - t * 0.6],
+    e: [-hw, t * 0.1, t, hh - t * 0.7], c: [hw - t, t * 0.1, t, hh - t * 0.7],
+  };
+  x.save();
+  x.translate(cx, cy);
+  x.transform(1, 0, -0.08, 1, 0, 0); // a slight slant
+  for (const [k, [sx, sy, sw, sh]] of Object.entries(segs)) {
+    const lit = (SEG[d] ?? '').includes(k);
+    x.fillStyle = lit ? on : off;
+    x.shadowColor = lit ? on : 'transparent';
+    x.shadowBlur = lit ? h * 0.18 : 0;
+    x.beginPath(); x.roundRect(sx, sy, sw, sh, t / 2); x.fill();
+  }
+  x.restore();
+}
+
 export function consoleTexture(c: HTMLCanvasElement, o: { round: string; roundLabel: string; left: number; leftLabel: string; seatWinds: number[]; turn: number | null; dealer: number; wood: string }) {
   const S = c.width;
   const x = c.getContext('2d')!;
@@ -385,42 +407,54 @@ export function consoleTexture(c: HTMLCanvasElement, o: { round: string; roundLa
   const g = x.createLinearGradient(0, 0, 0, S);
   g.addColorStop(0, '#2a2a2e'); g.addColorStop(1, '#151518');
   x.fillStyle = g;
-  // round hub face: dark glass, a gold ring and a soft light ring with ticks, like a real auto table's control disc
+  // round control plate: dark face, a gold ring with ticks, the dice dome in the middle (3D, on top of this)
   x.beginPath(); x.arc(S / 2, S / 2, S * 0.5, 0, 7); x.fill();
   x.strokeStyle = 'rgba(232,195,122,.6)'; x.lineWidth = S * 0.008;
   x.beginPath(); x.arc(S / 2, S / 2, S * 0.455, 0, 7); x.stroke();
-  x.strokeStyle = 'rgba(120,200,190,.22)'; x.lineWidth = S * 0.012;
-  x.beginPath(); x.arc(S / 2, S / 2, S * 0.255, 0, 7); x.stroke();
+  x.strokeStyle = 'rgba(120,200,190,.22)'; x.lineWidth = S * 0.01;
+  x.beginPath(); x.arc(S / 2, S / 2, S * 0.235, 0, 7); x.stroke();
   x.strokeStyle = 'rgba(232,195,122,.3)'; x.lineWidth = S * 0.004;
   for (let i = 0; i < 48; i++) {
     const a = (i / 48) * Math.PI * 2, r0 = S * (i % 4 === 0 ? 0.415 : 0.428), r1 = S * 0.44;
     x.beginPath(); x.moveTo(S / 2 + Math.cos(a) * r0, S / 2 + Math.sin(a) * r0); x.lineTo(S / 2 + Math.cos(a) * r1, S / 2 + Math.sin(a) * r1); x.stroke();
   }
   x.textAlign = 'center'; x.textBaseline = 'middle';
+  // tiles-left LED read-out on the far side of the dome
+  {
+    const bw = S * 0.4, bh = S * 0.115, bx = S / 2 - bw / 2, by = S * 0.152;
+    x.fillStyle = '#0b0a09';
+    x.strokeStyle = 'rgba(232,195,122,.45)'; x.lineWidth = S * 0.005;
+    x.beginPath(); x.roundRect(bx, by, bw, bh, S * 0.02); x.fill(); x.stroke();
+    const dh = bh * 0.68, digits = String(Math.max(0, Math.min(999, o.left))).padStart(3, ' ');
+    for (let i = 0; i < 3; i++) ledDigit(x, digits[i], bx + bw * 0.47 + i * dh * 0.66, by + bh / 2, dh, '#ffb347', 'rgba(255,179,71,.08)');
+    x.fillStyle = 'rgba(255,214,150,.75)';
+    x.font = `800 ${S * 0.034}px Nunito, sans-serif`;
+    x.fillText(o.leftLabel.toUpperCase(), bx + bw * 0.19, by + bh / 2);
+  }
+  // round name on the near side
   x.fillStyle = 'rgba(255,240,215,.85)';
-  x.font = `700 ${S * 0.065}px Nunito, sans-serif`;
-  x.fillText(o.roundLabel, S / 2, S * 0.33);
-  x.fillStyle = '#fff3dc';
-  x.font = `800 ${S * 0.2}px Fraunces, Georgia, serif`;
-  x.fillText(String(o.left), S / 2, S * 0.51);
-  x.fillStyle = 'rgba(255,240,215,.7)';
-  x.font = `600 ${S * 0.055}px Nunito, sans-serif`;
-  x.fillText(o.leftLabel, S / 2, S * 0.66);
+  x.font = `700 ${S * 0.052}px Nunito, sans-serif`;
+  x.fillText(o.roundLabel, S / 2, S * 0.77);
+  // wind lights round the plate, each with a small lamp: green = whose turn, red = dealer (who started)
   const winds = '東南西北';
   for (let s = 0; s < 4; s++) {
     x.save();
     x.translate(S / 2, S / 2);
     x.rotate((-s * Math.PI) / 2);
     const on = o.turn === s;
-    const cy = S * 0.335, r = S * 0.065;
-    if (on) {
-      x.shadowColor = 'rgba(255,205,90,.95)'; x.shadowBlur = S * 0.05;
-    }
+    const cy = S * 0.39, r = S * 0.052;
+    if (on) { x.shadowColor = 'rgba(255,205,90,.95)'; x.shadowBlur = S * 0.05; }
     x.fillStyle = on ? '#e6b640' : s === o.dealer ? 'rgba(230,182,64,.25)' : 'rgba(255,255,255,.1)';
     x.beginPath(); x.arc(0, cy, r, 0, 7); x.fill();
     x.shadowBlur = 0;
     if (s === o.dealer && !on) { x.strokeStyle = '#e6b640'; x.lineWidth = S * 0.007; x.stroke(); }
     drawGlyph(x, winds[o.seatWinds[s]], 0, cy, r * 1.25, on ? '#3b2a10' : '#f4e6c8');
+    for (const [dx, col, lit] of [[-r * 1.75, '#57d18a', on], [r * 1.75, '#ff5a4a', s === o.dealer]] as [number, string, boolean][]) {
+      x.fillStyle = lit ? col : 'rgba(255,255,255,.12)';
+      x.shadowColor = lit ? col : 'transparent'; x.shadowBlur = lit ? S * 0.025 : 0;
+      x.beginPath(); x.arc(dx, cy, S * 0.012, 0, 7); x.fill();
+      x.shadowBlur = 0;
+    }
     x.restore();
   }
 }
