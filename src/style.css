@@ -644,6 +644,8 @@ body.gl3d.short .badge .av { width: 34px; height: 34px; }
 body.gl3d.short .badge .nm { display: none; }
 body.gl3d.short .badge .sc { font-size: 12px; text-align: center; padding-top: 2px; }
 body.gl3d.short .badge .wd { position: absolute; top: -6px; right: -8px; width: 20px; height: 20px; font-size: 11px; }
+/* compact (column) badge: the timer ring goes round the avatar at the top, not over the score */
+body.gl3d.short .badge.timer::before { left: 0; top: 0; margin-top: 0; width: 42px; height: 42px; -webkit-mask: radial-gradient(circle, transparent 17px, #000 18px); mask: radial-gradient(circle, transparent 17px, #000 18px); }
 /* Seat view on a phone: friends' badges as short pills so they fit in the strip above the far hand */
 body.gl3d.short .badge.mini { flex-direction: row; padding: 3px 8px 3px 3px; gap: 6px; }
 body.gl3d.short .badge.mini .av { width: 28px; height: 28px; }

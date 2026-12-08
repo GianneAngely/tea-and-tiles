@@ -412,29 +412,24 @@ export function consoleTexture(c: HTMLCanvasElement, o: { round: string; roundLa
   x.strokeStyle = 'rgba(232,195,122,.6)'; x.lineWidth = S * 0.008;
   x.beginPath(); x.arc(S / 2, S / 2, S * 0.455, 0, 7); x.stroke();
   x.strokeStyle = 'rgba(120,200,190,.22)'; x.lineWidth = S * 0.01;
-  x.beginPath(); x.arc(S / 2, S / 2, S * 0.235, 0, 7); x.stroke();
-  x.strokeStyle = 'rgba(232,195,122,.3)'; x.lineWidth = S * 0.004;
-  for (let i = 0; i < 48; i++) {
-    const a = (i / 48) * Math.PI * 2, r0 = S * (i % 4 === 0 ? 0.415 : 0.428), r1 = S * 0.44;
-    x.beginPath(); x.moveTo(S / 2 + Math.cos(a) * r0, S / 2 + Math.sin(a) * r0); x.lineTo(S / 2 + Math.cos(a) * r1, S / 2 + Math.sin(a) * r1); x.stroke();
-  }
+  x.beginPath(); x.arc(S / 2, S / 2, S * 0.273, 0, 7); x.stroke();
   x.textAlign = 'center'; x.textBaseline = 'middle';
-  // tiles-left LED read-out on the far side of the dome
+  // tiles-left LED read-out on the near side of the dome (least foreshortened from the player's seat)
   {
-    const bw = S * 0.4, bh = S * 0.115, bx = S / 2 - bw / 2, by = S * 0.152;
+    const bw = S * 0.36, bh = S * 0.08, bx = S / 2 - bw / 2, by = S * 0.778;
     x.fillStyle = '#0b0a09';
     x.strokeStyle = 'rgba(232,195,122,.45)'; x.lineWidth = S * 0.005;
     x.beginPath(); x.roundRect(bx, by, bw, bh, S * 0.02); x.fill(); x.stroke();
-    const dh = bh * 0.68, digits = String(Math.max(0, Math.min(999, o.left))).padStart(3, ' ');
+    const dh = bh * 0.78, digits = String(Math.max(0, Math.min(999, o.left))).padStart(3, ' ');
     for (let i = 0; i < 3; i++) ledDigit(x, digits[i], bx + bw * 0.47 + i * dh * 0.66, by + bh / 2, dh, '#ffb347', 'rgba(255,179,71,.08)');
     x.fillStyle = 'rgba(255,214,150,.75)';
     x.font = `800 ${S * 0.034}px Nunito, sans-serif`;
     x.fillText(o.leftLabel.toUpperCase(), bx + bw * 0.19, by + bh / 2);
   }
-  // round name on the near side
+  // round name on the far side
   x.fillStyle = 'rgba(255,240,215,.85)';
-  x.font = `700 ${S * 0.052}px Nunito, sans-serif`;
-  x.fillText(o.roundLabel, S / 2, S * 0.77);
+  x.font = `700 ${S * 0.042}px Nunito, sans-serif`;
+  x.fillText(o.roundLabel, S / 2, S * 0.18);
   // wind lights round the plate, each with a small lamp: green = whose turn, red = dealer (who started)
   const winds = '東南西北';
   for (let s = 0; s < 4; s++) {
@@ -442,7 +437,7 @@ export function consoleTexture(c: HTMLCanvasElement, o: { round: string; roundLa
     x.translate(S / 2, S / 2);
     x.rotate((-s * Math.PI) / 2);
     const on = o.turn === s;
-    const cy = S * 0.39, r = S * 0.052;
+    const cy = S * 0.408, r = S * 0.046;
     if (on) { x.shadowColor = 'rgba(255,205,90,.95)'; x.shadowBlur = S * 0.05; }
     x.fillStyle = on ? '#e6b640' : s === o.dealer ? 'rgba(230,182,64,.25)' : 'rgba(255,255,255,.1)';
     x.beginPath(); x.arc(0, cy, r, 0, 7); x.fill();

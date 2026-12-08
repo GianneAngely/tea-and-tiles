@@ -72,8 +72,8 @@ const HUB_LIFT = 0.95;
 const SWEEP = { up: 0.3, wave: 0.16, side: 0.04, drop: 0.2, down: 0.2 }; // hub up, tiles slide into the hole in waves, hub down
 const RISE_END = RISE.first + RISE.gap * 3 + RISE.dur + RISE.close;
 // dice dome in the middle of the hub
-const DOME_R = 1.12, DIE = 0.5;
-const DICE_REST: [number, number][] = [[-0.31, 0.08], [0.31, -0.05]];
+const DOME_R = 1.35, DIE = 0.72;
+const DICE_REST: [number, number][] = [[-0.43, 0.06], [0.43, -0.05]];
 /** value -> face normal (opposite faces add up to 7) */
 const DIE_FACES: [number, THREE.Vector3][] = [
   [1, new THREE.Vector3(0, 1, 0)], [6, new THREE.Vector3(0, -1, 0)], [2, new THREE.Vector3(1, 0, 0)],
@@ -496,7 +496,7 @@ export class Table3D {
       new THREE.SphereGeometry(DOME_R, 48, 16, 0, Math.PI * 2, 0, Math.PI / 2),
       new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.04, metalness: 0, clearcoat: 1, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide }),
     );
-    dome.scale.y = 0.72;
+    dome.scale.y = 0.8;
     dome.position.y = y0;
     dome.renderOrder = 2;
     const ring = new THREE.Mesh(new THREE.TorusGeometry(DOME_R, 0.045, 8, 64), new THREE.MeshPhysicalMaterial({ color: 0xd9ae55, metalness: 1, roughness: 0.3 }));
@@ -563,9 +563,9 @@ export class Table3D {
     this.dice.forEach((g, i) => {
       const f = r.from[i];
       // swirl in toward the rest spot, a few shrinking hops, and a tumble that slows to the final face
-      const rad = 0.38 * (1 - e);
+      const rad = 0.22 * (1 - e);
       const ang = f.a + f.w * e;
-      g.position.set(DICE_REST[i][0] + Math.cos(ang) * rad, y0 + Math.abs(Math.sin(e * Math.PI * 3)) * 0.2 * (1 - e), DICE_REST[i][1] + Math.sin(ang) * rad);
+      g.position.set(DICE_REST[i][0] + Math.cos(ang) * rad, y0 + Math.abs(Math.sin(e * Math.PI * 3)) * 0.13 * (1 - e), DICE_REST[i][1] + Math.sin(ang) * rad);
       g.quaternion.copy(r.q[i]).premultiply(new THREE.Quaternion().setFromAxisAngle(f.axis, (1 - e) * Math.PI * 5));
     });
     if (u >= 1) this.diceRoll = null;
@@ -574,11 +574,18 @@ export class Table3D {
   private buildCast() {
     const loader = new THREE.TextureLoader();
     const shadowTex = new THREE.CanvasTexture(softDot());
+    // the art ends in a straight line under the paws: fade the lowest part out, so where the sprite reaches past the
+    // table edge it melts into the room instead of showing a cut (a data texture: survives a GPU reset)
+    const N = 64, px = new Uint8Array(N * 4);
+    for (let i = 0; i < N; i++) { const v = i / (N - 1), a = Math.round(255 * Math.min(1, Math.max(0, v / 0.16)) ** 1.5); px.set([a, a, a, 255], i * 4); }
+    const castFade = new THREE.DataTexture(px, 1, N);
+    castFade.needsUpdate = true;
+    castFade.magFilter = THREE.LinearFilter;
     for (const [seat, c] of Object.entries(CAST)) {
       const s = Number(seat);
       const load = (k: string) => { const tx = loader.load(`art/seat_${c.name}_${k}.webp`, () => this.sizeCast()); tx.colorSpace = THREE.SRGBColorSpace; tx.anisotropy = 4; return tx; };
       const idle = load('idle'), happy = load('happy');
-      const mat = new THREE.SpriteMaterial({ map: idle, color: 0xf4ebe0, transparent: true, depthWrite: false, opacity: 0 });
+      const mat = new THREE.SpriteMaterial({ map: idle, alphaMap: castFade, color: 0xf4ebe0, transparent: true, depthWrite: false, opacity: 0 });
       const sp = new THREE.Sprite(mat);
       sp.center.set(0.5, 0);
       sp.renderOrder = 1;
@@ -1227,13 +1234,26 @@ export class Table3D {
     return [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
   }
 
-  private clampBadge(x: number, y: number, mini?: number[]): [number, number] {
+  private clampBadge(x: number, y: number, mini?: number[], low = false): [number, number] {
     const L = this.L;
     const short = L.land && L.H < 500;
     const [mw, mh] = mini ?? [L.land && !short ? 92 : 30, L.land && !short ? 34 : 40];
     x = Math.max(L.pad + mw, Math.min(L.W - L.pad - mw, x));
-    y = Math.max(L.pad + mh + (L.land ? 0 : 52), Math.min(L.stripY - STRIP_H - L.pad - mh, y));
+    // `low`: my badge beside my hand, below the helper strip
+    y = Math.max(L.pad + mh + (L.land ? 0 : 52), Math.min(low ? L.H - L.pad - mh : L.stripY - STRIP_H - L.pad - mh, y));
     return [x, y];
+  }
+
+  /** Seat view, landscape: my badge goes in the free space left of my hand when it fits there (the near-left
+   *  corner of the table is all wall from that camera). Returns the anchor or null. */
+  private handSideAnchor(halfW: number): [number, number] | null {
+    if (this.view !== 'seat' || !this.L.land) return null;
+    let left = Infinity;
+    for (const o of this.order) if (o.pose?.rig && o.mine) left = Math.min(left, this.screenOf(o.id)?.[0] ?? Infinity);
+    if (!Number.isFinite(left)) return null;
+    const room = left - this.L.W * 0.035 - this.L.pad; // tile half width, roughly
+    if (room < halfW * 2 + 8) return null;
+    return [this.L.pad + room / 2, this.L.handY];
   }
 
   /** Screen boxes of every tile at its target pose, so badges can keep clear of them. */
@@ -1256,14 +1276,32 @@ export class Table3D {
     return out;
   }
 
+  /** Screen box of the centre hub (dice dome, counter). */
+  private hubBox(): number[] {
+    const pts: [number, number][] = [];
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      for (const y of [0, this.hubY + 0.4 + DOME_R * 0.8]) {
+        const v = new THREE.Vector3(Math.cos(a) * (HUB_R + 0.15), y, Math.sin(a) * (HUB_R + 0.15)).project(this.camera);
+        pts.push([(v.x + 1) / 2 * this.L.W, (1 - v.y) / 2 * this.L.H]);
+      }
+    }
+    return [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
+  }
+
   private renderBadges(g: Game, ui: UIState) {
     const winds = '東南西北';
-    const avoid = this.tileBoxes();
-    if (this.view === 'seat') for (const s of [1, 2, 3]) { const b = this.castBox(s); if (b) avoid.push(b); }
+    // [box, weight]: tiles, the hub and the HUD are off limits; a friend's face is avoided, their body less so
+    const avoid: [number[], number][] = this.tileBoxes().map((b) => [b, 30]);
+    avoid.push([this.hubBox(), 60]);
+    if (this.view === 'seat') for (const s of [1, 2, 3]) {
+      const b = this.castBox(s);
+      if (b) { avoid.push([[b[0], b[1], b[2], b[1] + (b[3] - b[1]) * 0.62], 25]); avoid.push([b, 1]); }
+    }
     for (const sel of ['.helper-strip', '.actionbar > *', '.hud .ib']) {
       document.querySelectorAll<HTMLElement>(sel).forEach((el) => {
         const r = el.getBoundingClientRect(), t0 = this.root.getBoundingClientRect();
-        if (r.width) avoid.push([r.left - t0.left, r.top - t0.top, r.right - t0.left, r.bottom - t0.top]);
+        if (r.width) avoid.push([[r.left - t0.left, r.top - t0.top, r.right - t0.left, r.bottom - t0.top], 30]);
       });
     }
     for (let s = 0; s < 4; s++) {
@@ -1280,23 +1318,34 @@ export class Table3D {
         `<div class="bd"><div class="nm">${ui.names[s]}</div><div class="sc">${pl.score.toLocaleString()}</div></div>` +
         `<div class="wd${g.dealer === s ? ' dealer' : ''}" title="${g.dealer === s ? t('dealer') : ''}">${glyphSVG(winds[g.seatWind(s)])}</div>` + clock;
       const hw = b.offsetWidth / 2 + 6, hh = b.offsetHeight / 2 + 6;
-      const [ax, ay] = this.anchor(s);
-      // nearest spot to the seat anchor that covers no tile, pill or other badge
+      const side = s === 0 ? this.handSideAnchor(hw) : null;
+      const [ax, ay] = side ?? this.anchor(s);
+      // the spot near the seat anchor with the least weighted overlap; distance costs too, so a badge stays by its
+      // own friend rather than wandering into the middle of the table
       const m = b.classList.contains('mini') ? [hw - 6, hh - 6] : undefined;
-      let best: [number, number] = this.clampBadge(ax, ay, m), bestCost = Infinity;
+      // the timer chip sits above my badge: keep that clear too
+      const top = b.querySelector('.tclock') ? 34 : 0;
+      // Seat view: a friend's badge must be nearer to them than to anyone else
+      const centres = this.view === 'seat' ? [1, 2, 3].map((k) => { const c = this.castBox(k)!; return [k, (c[0] + c[2]) / 2, (c[1] + c[3]) / 2] as const; }) : [];
+      const own = centres.find((c) => c[0] === s);
+      let best: [number, number] = this.clampBadge(ax, ay, m, !!side), bestCost = Infinity;
       for (const [dx, dy] of this.badgeSteps) {
-        const [x, y] = this.clampBadge(ax + dx, ay + dy, m);
-        let hit = 0;
-        for (const a of avoid) {
-          const ox = Math.min(x + hw, a[2]) - Math.max(x - hw, a[0]), oy = Math.min(y + hh, a[3]) - Math.max(y - hh, a[1]);
-          if (ox > 0 && oy > 0) hit += ox * oy;
+        const [x, y] = this.clampBadge(ax + dx, ay + dy, m, !!side);
+        let cost = ((x - ax) ** 2 + (y - ay) ** 2) * 0.6;
+        if (own) {
+          const d = Math.hypot(x - own[1], y - own[2]);
+          if (centres.some((c) => c[0] !== s && Math.hypot(x - c[1], y - c[2]) < d)) cost += 1e7;
         }
-        if (hit < bestCost) { bestCost = hit; best = [x, y]; }
-        if (hit === 0) break; // steps are sorted nearest first
+        if (cost >= bestCost) continue;
+        for (const [a, wgt] of avoid) {
+          const ox = Math.min(x + hw, a[2]) - Math.max(x - hw, a[0]), oy = Math.min(y + hh, a[3]) - Math.max(y - hh - top, a[1]);
+          if (ox > 0 && oy > 0) cost += ox * oy * wgt;
+        }
+        if (cost < bestCost) { bestCost = cost; best = [x, y]; }
       }
       b.style.left = `${best[0]}px`;
       b.style.top = `${best[1]}px`;
-      avoid.push([best[0] - hw, best[1] - hh, best[0] + hw, best[1] + hh]);
+      avoid.push([[best[0] - hw, best[1] - hh - top, best[0] + hw, best[1] + hh], 60]);
     }
   }
 
