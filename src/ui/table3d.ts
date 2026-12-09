@@ -207,7 +207,7 @@ export class Table3D {
   constructor(root: HTMLElement) {
     this.root = root;
     root.innerHTML = '';
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true, powerPreference: 'high-performance' });
     const r = this.renderer;
     r.outputColorSpace = THREE.SRGBColorSpace;
     r.toneMapping = THREE.ACESFilmicToneMapping;
@@ -581,7 +581,12 @@ export class Table3D {
       const s = Number(seat);
       const load = (k: string) => { const tx = loader.load(`art/seat_${c.name}_${k}.webp`, () => this.sizeCast()); tx.colorSpace = THREE.SRGBColorSpace; tx.anisotropy = 4; return tx; };
       const idle = load('idle'), happy = load('happy');
-      const mat = new THREE.SpriteMaterial({ map: idle, color: 0xf4ebe0, transparent: true, depthWrite: false, opacity: 0 });
+      // drawn only where no part of the table is (stencil 1, see markOccluders): the friends always sit behind the
+      // rail, walls and hands, even where the far corner of the table lies deeper than the sprite
+      const mat = new THREE.SpriteMaterial({
+        map: idle, color: 0xf4ebe0, transparent: true, depthWrite: false, opacity: 0,
+        stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc,
+      });
       const sp = new THREE.Sprite(mat);
       sp.center.set(0.5, 0);
       sp.renderOrder = 1;
@@ -847,6 +852,32 @@ export class Table3D {
     return o.label;
   }
 
+  /**
+   * A wall stack empties from the top. Draws from the back end of the wall (flowers, kongs) take the last tile of the
+   * engine's wall, which sits in a lower slot: when a lower tile leaves the wall (or is the tile to draw) while the
+   * tile above it is still there, the two trade places. Face down they look the same, so the drawn tile comes off
+   * the top and the other one stays on the felt instead of floating with nothing under it.
+   */
+  private topFirst(g: Game, ui: UIState) {
+    const inWall = new Set(g.wall.map((t) => t.id));
+    const bySlot = new Map<number, TileObj>();
+    for (const o of this.order) bySlot.set(o.slot, o);
+    for (const lo of this.order) {
+      if (lo.slot % 2 === 0 || (inWall.has(lo.id) && lo.id !== ui.drawId)) continue;
+      const up = bySlot.get(lo.slot - 1);
+      if (!up || !inWall.has(up.id) || up.id === ui.drawId) continue;
+      const loPose = this.wallPose(lo.slot), upPose = this.wallPose(up.slot);
+      // the lower tile is still where the wall put it: swap the two on screen too, so nothing jumps
+      const atWall = lo.g.parent === this.scene && !lo.anim && lo.g.position.distanceToSquared(loPose.p) < 1e-4;
+      [lo.slot, up.slot] = [up.slot, lo.slot];
+      bySlot.set(lo.slot, lo); bySlot.set(up.slot, up);
+      if (atWall) {
+        lo.g.position.copy(upPose.p); lo.g.quaternion.copy(upPose.q); lo.pose = upPose;
+        up.g.position.copy(loPose.p); up.g.quaternion.copy(loPose.q); up.pose = loPose; up.anim = null;
+      }
+    }
+  }
+
   private wallPose(slot: number): Pose {
     const stack = Math.floor(slot / 2), layer = slot % 2 === 0 ? 1 : 0;
     const side = Math.floor(stack / 18) % 4, j = stack % 18;
@@ -1062,6 +1093,7 @@ export class Table3D {
 
   render(g: Game, ui: UIState) {
     this.game = g; this.uiState = ui;
+    this.topFirst(g, ui);
     const seen = new Set<number>();
     const set = (id: number, pose: Pose, o2: Partial<Pick<TileObj, 'mine' | 'can' | 'glow'>> = {}) => {
       const o = this.tiles.get(id);
@@ -1699,7 +1731,24 @@ export class Table3D {
         o.label.style.transform = `translate(${((v.x + 1) / 2 * L.W).toFixed(1)}px, ${((1 - v.y) / 2 * L.H + 4).toFixed(1)}px) translateX(-50%)`;
       }
     }
+    this.markOccluders();
     this.renderer.render(this.scene, cam);
+  }
+
+  /** Every opaque part of the table (rail, felt, tiles, hub, props) writes stencil 1, so the seated friends are never drawn over it. */
+  private markOccluders() {
+    this.scene.traverse((o) => {
+      if (!(o as THREE.Mesh).isMesh) return;
+      const mats = (o as THREE.Mesh).material;
+      for (const m of Array.isArray(mats) ? mats : [mats]) {
+        if (m.userData.occ || m.transparent) continue;
+        m.userData.occ = true;
+        m.stencilWrite = true;
+        m.stencilRef = 1;
+        m.stencilFunc = THREE.AlwaysStencilFunc;
+        m.stencilZPass = THREE.ReplaceStencilOp;
+      }
+    });
   }
 }
 
