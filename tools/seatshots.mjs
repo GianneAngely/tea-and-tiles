@@ -1,6 +1,6 @@
 // Headless (muted): Seat view at several screen sizes and themes, screenshots after the deal (seated friends framing),
 // zoom crops of each friend, and a box check: no badge on the hub, a tile, another badge or a friend's face; each friend's
-// badge is the one nearest to them; my badge's score is not covered.
+// badge is the one nearest to them; my badge's score is not covered; no corner HUD button over a friend.
 // usage: node tools/seatshots.mjs <base> <outDir> [themes=teahouse,moongarden,...]
 import puppeteer from 'puppeteer-core';
 import fs from 'node:fs';
@@ -24,7 +24,7 @@ for (const theme of th.split(',')) for (const [w, h] of sizes) {
     const badges = [0, 1, 2, 3].map((s) => { const b = document.querySelector(`.badge.seat${s}`); const bb = box(b); const c = b.querySelector('.tclock'); if (c) { const cb = box(c); bb[1] = Math.min(bb[1], cb[1]); } return bb; });
     const hub = t.hubBox();
     const tiles = t.tileBoxes().map((b) => [b[0] + 3, b[1] + 3, b[2] - 3, b[3] - 3]);
-    const faces = [1, 2, 3].map((s) => { const b = t.castBox(s); return [b[0], b[1], b[2], b[1] + (b[3] - b[1]) * 0.62]; });
+    const faces = [1, 2, 3].map((s) => { const b = t.castBox(s); return [b[0], b[1], b[2], b[1] + (b[3] - b[1]) * 0.5]; });
     const names = ['you', 'Ollie', 'Suzu', 'Pon'];
     badges.forEach((b, s) => {
       if (hit(b, hub)) issues.push(`${names[s]} badge on the hub`);
@@ -40,6 +40,12 @@ for (const theme of th.split(',')) for (const [w, h] of sizes) {
       const d = (b) => Math.hypot((b[0] + b[2]) / 2 - fc[0], (b[1] + b[3]) / 2 - fc[1]);
       if ([1, 2, 3].some((k) => k !== s && d(badges[k]) < d(badges[s]))) issues.push(`${names[s]}'s badge is not the nearest to them`);
     });
+    // no badge (or its timer chip) over a helper-strip chip
+    const chips = [...document.querySelectorAll('.helper-strip > *')].filter((e) => e.offsetWidth && getComputedStyle(e.parentElement).visibility !== 'hidden').map(box);
+    badges.forEach((bb, s) => { if (chips.some((c) => hit(bb, c, 1))) issues.push(`${names[s]} badge on the helper strip ${JSON.stringify([bb.map(Math.round), chips.find((c) => hit(bb, c, 1)).map(Math.round)])}`); });
+    // no corner HUD button over any friend
+    const hudBtns = [...document.querySelectorAll('#hud .hb-menu, #hud .hb-right .ib')].filter((e) => e.offsetWidth).map(box);
+    [1, 2, 3].forEach((s) => { const f = t.castBox(s); if (hudBtns.some((b) => hit(b, f, 0))) issues.push(`HUD button over ${names[s]}`); });
     // my score fully visible (not under the avatar / timer ring)
     const me = document.querySelector('.badge.seat0'), sc = me.querySelector('.sc'), av = me.querySelector('.av');
     if (hit(box(sc), box(av), 2)) issues.push('my score overlaps my avatar');

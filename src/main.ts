@@ -244,9 +244,13 @@ function helperFor13(kinds: number[], melds: number): string {
   return `<span>${t('tilesToReady', { n: s })}</span>`;
 }
 
+/** true from the start of a deal until the hands are dealt (helper strip stays empty meanwhile) */
+let dealing = false;
+
 function updateHelper() {
   const el = $('.helper-text', hud);
   if (!el || !game) return;
+  if (dealing) { el.innerHTML = ''; return; }
   $('.hb-hint', hud)?.classList.toggle('dim', !ui.canDiscard);
   const pl = game.players[0];
   if (ui.drawId != null) { el.innerHTML = `<span>${t('drawHint')}</span>`; return; }
@@ -550,6 +554,7 @@ function makeHook(my: number) {
       case 'deal': {
         // auto-table: last hand's tiles slide into the middle, then the walls rise out of the felt
         const auto = autoTableOn();
+        dealing = true;
         // fixed length (not scaled by game speed): the deal must not start before the walls are up
         if (auto && handsShown > 0) { sfx('clack'); await wait(table.sweep()); await gate(my); }
         ui.reveal = false; ui.winner = null; ui.winTileId = null; ui.glow.clear(); ui.selected = null; ui.order = []; ui.drawId = null; ui.claimId = null;
@@ -581,6 +586,7 @@ function makeHook(my: number) {
         const order: number[] = [];
         for (let r = 0; r < 13; r++) for (let s = 0; s < 4; s++) { const tl = g.players[s].hand[r]; if (tl) order.push(tl.id); }
         table.stagger(order, (use3D ? 22 : 9) * speed());
+        dealing = false;
         draw();
         await pause(use3D ? 1500 : 900, my);
         sfx('deal');

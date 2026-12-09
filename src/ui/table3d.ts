@@ -100,15 +100,18 @@ export function webglAvailable() {
 }
 
 /** Seated friends behind the far hands in Seat view (seat 1 right, 2 across, 3 left). */
-// seated friends: chibi size, just behind the table edge (lx: along their side, toward the far end for the side seats)
-const CAST: Record<number, { name: string; h: number; lx: number }> = { 1: { name: 'ollie', h: 3.7, lx: 6.5 }, 2: { name: 'suzu', h: 3.2, lx: 0 }, 3: { name: 'pon', h: 3.6, lx: -6.5 } };
+// seated friends: chibi size, just behind the table edge (lx: along their side, toward the far end for the side seats).
+// The art is full body on a cushion; `paw`: height of the front paws' lower edge, as a fraction of the sprite height.
+const CAST: Record<number, { name: string; h: number; lx: number; paw: number }> = {
+  1: { name: 'ollie', h: 5.6, lx: 6.5, paw: 0.35 }, 2: { name: 'suzu', h: 4.0, lx: 0, paw: 0.23 }, 3: { name: 'pon', h: 4.9, lx: -6.5, paw: 0.28 },
+};
 const CAST_R = FELT + RIM + 0.45; // radial distance: behind the rim, so the table edge hides the lower body
 const RIM_TOP = 0.48;
-/** Foot of a seated friend's sprite: a little below the rim top, so only the paws rest on the wood. */
-const castBase = (s: number, y = 0) => seatPos(s, CAST[s].lx, RIM_TOP - CAST[s].h * 0.04 + castLift[s] + y, CAST_R);
+/** Foot of a seated friend's sprite: below the rim, so the paws sit at the table edge and the table hides the lap and cushion. */
+const castBase = (s: number, y = 0) => seatPos(s, CAST[s].lx, RIM_TOP - CAST[s].h * CAST[s].paw + castLift[s] + y, CAST_R);
 /** Per seat: how far a friend sits up so the paws clear the tiles in front of them from the current camera (Seat view). */
 const castLift = [0, 0, 0, 0];
-type CastObj = { sp: THREE.Sprite; idle: THREE.Texture; happy: THREE.Texture; shadow: THREE.Mesh; h: number; react: number; cheer: number };
+type CastObj = { sp: THREE.Sprite; idle: THREE.Texture; happy: THREE.Texture; shadow: THREE.Mesh; h: number; ar: number; react: number; cheer: number };
 export type View = 'seat' | 'top';
 
 export class Table3D {
@@ -574,18 +577,11 @@ export class Table3D {
   private buildCast() {
     const loader = new THREE.TextureLoader();
     const shadowTex = new THREE.CanvasTexture(softDot());
-    // the art ends in a straight line under the paws: fade the lowest part out, so where the sprite reaches past the
-    // table edge it melts into the room instead of showing a cut (a data texture: survives a GPU reset)
-    const N = 64, px = new Uint8Array(N * 4);
-    for (let i = 0; i < N; i++) { const v = i / (N - 1), a = Math.round(255 * Math.min(1, Math.max(0, v / 0.16)) ** 1.5); px.set([a, a, a, 255], i * 4); }
-    const castFade = new THREE.DataTexture(px, 1, N);
-    castFade.needsUpdate = true;
-    castFade.magFilter = THREE.LinearFilter;
     for (const [seat, c] of Object.entries(CAST)) {
       const s = Number(seat);
       const load = (k: string) => { const tx = loader.load(`art/seat_${c.name}_${k}.webp`, () => this.sizeCast()); tx.colorSpace = THREE.SRGBColorSpace; tx.anisotropy = 4; return tx; };
       const idle = load('idle'), happy = load('happy');
-      const mat = new THREE.SpriteMaterial({ map: idle, alphaMap: castFade, color: 0xf4ebe0, transparent: true, depthWrite: false, opacity: 0 });
+      const mat = new THREE.SpriteMaterial({ map: idle, color: 0xf4ebe0, transparent: true, depthWrite: false, opacity: 0 });
       const sp = new THREE.Sprite(mat);
       sp.center.set(0.5, 0);
       sp.renderOrder = 1;
@@ -595,19 +591,24 @@ export class Table3D {
       shadow.rotation.x = -Math.PI / 2;
       shadow.rotation.z = (s * Math.PI) / 2;
       // contact shadow on the rim, under the paws
-      shadow.scale.set(c.h * 1.05, 1.0, 1);
+      shadow.scale.set(c.h * 0.75, 1.0, 1);
       shadow.position.copy(seatPos(s, c.lx, RIM_TOP + 0.01, FELT + RIM * 0.6));
       this.scene.add(shadow);
-      this.cast.set(s, { sp, idle, happy, shadow, h: c.h, react: -9, cheer: 0 });
+      this.cast.set(s, { sp, idle, happy, shadow, h: c.h, ar: 0.5, react: -9, cheer: 0 });
     }
   }
 
   private sizeCast() {
+    let refit = false;
     for (const c of this.cast.values()) {
-      const img = (c.sp.material.map?.image as HTMLImageElement | undefined);
-      const ar = img && img.width ? img.width / img.height : 1;
+      const arOf = (t: THREE.Texture) => { const img = t.image as HTMLImageElement | undefined; return img && img.width ? img.width / img.height : 0; };
+      const ar = arOf(c.sp.material.map!) || 1;
       c.sp.scale.set(c.h * ar, c.h, 1);
+      // widest pose: counts for the HUD-button keep-out, so refit when it changes
+      const wide = Math.max(arOf(c.idle), arOf(c.happy), 0.5);
+      if (wide !== c.ar) { c.ar = wide; refit = true; }
     }
+    if (refit && this.L) this.resize(this.L.W, this.L.H);
   }
 
   /** A seated friend reacts: a quick bounce, and the happy face for a moment (or for good on a win). */
@@ -905,7 +906,7 @@ export class Table3D {
       new THREE.Vector3(HAND_R + 0.3, TL, -7.4), new THREE.Vector3(HAND_R + 0.3, 0, -4), new THREE.Vector3(-HAND_R - 0.3, TL, -7.4), new THREE.Vector3(-HAND_R - 0.3, 0, -4),
       castBase(2, CAST[2].h), castBase(1, CAST[1].h), castBase(3, CAST[3].h),
       // the friends' sides too, so nobody is cut by the screen edge
-      castBase(1, CAST[1].h * 0.5).add(new THREE.Vector3(0.95, 0, 0)), castBase(3, CAST[3].h * 0.5).add(new THREE.Vector3(-0.95, 0, 0)),
+      castBase(1, CAST[1].h * 0.75).add(new THREE.Vector3(0.95, 0, 0)), castBase(3, CAST[3].h * 0.75).add(new THREE.Vector3(-0.95, 0, 0)),
       new THREE.Vector3(-3.2, 0, BOX + 4.0), new THREE.Vector3(3.2, 0, BOX + 4.0),
     ] : !land ? [
       new THREE.Vector3(-7.5, TL, -HAND_R - 0.5), new THREE.Vector3(7.5, TL, -HAND_R - 0.5), new THREE.Vector3(0, 0, -HAND_R - 0.6),
@@ -918,6 +919,9 @@ export class Table3D {
     ];
     let pts = mkPts();
     const topLim = seatV ? (land ? 0.93 : 0.8) : land ? 0.9 : 0.84;
+    // corner HUD buttons (style.css .hb-menu / .hb-right: up to 3 buttons, 8px gap) plus a small gap
+    const hb = land ? { pad: 20, size: 44 } : { pad: 12, size: 38 };
+    const hudB = hb.pad + hb.size + 6, hudL = hb.pad + hb.size + 6, hudR = hb.pad + hb.size * 3 + 16 + 6;
     const fits = (tz: number, d: number) => {
       const look = new THREE.Vector3(0, 0, tz);
       cam.position.set(0, Math.sin(elev) * d, tz + Math.cos(elev) * d);
@@ -926,6 +930,21 @@ export class Table3D {
       for (const p of pts) {
         const v = p.clone().project(cam);
         if (Math.abs(v.x) > 0.97 || v.y > topLim || v.y < rigTopNdc + 0.03) return false;
+      }
+      // Seat view: no friend may sit under the corner HUD buttons
+      if (seatV) {
+        const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+        const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+        for (const [s, c] of this.cast) {
+          const base = castBase(s), w = c.h * c.ar * 0.8, h = c.h * 0.96;
+          let x0 = W, x1 = 0, y0 = H;
+          for (const [a, b] of [[-1, 0], [1, 0], [-1, 1], [1, 1]]) {
+            const v = base.clone().addScaledVector(right, (a * w) / 2).addScaledVector(up, b * h).project(cam);
+            const x = (v.x + 1) / 2 * W, y = (1 - v.y) / 2 * H;
+            x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y);
+          }
+          if (y0 < hudB && (x0 < hudL || x1 > W - hudR)) return false;
+        }
       }
       return true;
     };
@@ -1020,7 +1039,7 @@ export class Table3D {
   /** Lift for seated friend s so the line from the camera C to the paws passes over every standing hand and wall. */
   private castClear(C: THREE.Vector3, s: number) {
     const B = seatPos(s, CAST[s].lx, 0, CAST_R);
-    const base = RIM_TOP - CAST[s].h * 0.04;
+    const base = RIM_TOP;
     let need = base;
     // (radial distance, top height, half length) of the far hands (seats 1-3) and of every wall (two tiles high)
     const occ: [number, number, number, number][] = [];
@@ -1038,7 +1057,7 @@ export class Table3D {
       if (Math.abs(px * Math.cos(a) - pz * Math.sin(a)) > half) continue;
       need = Math.max(need, C.y + (hgt + 0.3 - C.y) / t);
     }
-    return Math.min(CAST[s].h * 0.4, Math.max(0, need - base));
+    return Math.min(CAST[s].h * 0.3, Math.max(0, need - base));
   }
 
   render(g: Game, ui: UIState) {
@@ -1228,7 +1247,9 @@ export class Table3D {
     this.camera.updateMatrixWorld();
     const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0);
     const up = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1);
-    const base = castBase(s), w = c.sp.scale.x * 0.8, h = c.sp.scale.y * 0.96;
+    // the part above the table edge (the lap and cushion below it are hidden by the table)
+    const vis = CAST[s].h * CAST[s].paw - 0.4;
+    const base = castBase(s, vis), w = c.sp.scale.x * 0.8, h = c.sp.scale.y * 0.96 - vis;
     const pts = [[-1, 0], [1, 0], [-1, 1], [1, 1]].map(([a, b]) => base.clone().addScaledVector(right, (a * w) / 2).addScaledVector(up, b * h))
       .map((p) => p.project(this.camera)).map((v) => [(v.x + 1) / 2 * this.L.W, (1 - v.y) / 2 * this.L.H]);
     return [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
@@ -1296,15 +1317,17 @@ export class Table3D {
     avoid.push([this.hubBox(), 60]);
     if (this.view === 'seat') for (const s of [1, 2, 3]) {
       const b = this.castBox(s);
-      if (b) { avoid.push([[b[0], b[1], b[2], b[1] + (b[3] - b[1]) * 0.62], 25]); avoid.push([b, 1]); }
+      if (b) { avoid.push([[b[0], b[1], b[2], b[1] + (b[3] - b[1]) * 0.5], 25]); avoid.push([b, 1]); }
     }
-    for (const sel of ['.helper-strip', '.actionbar > *', '.hud .ib']) {
+    for (const sel of ['.helper-strip', '.actionbar > *', '#hud .ib']) {
       document.querySelectorAll<HTMLElement>(sel).forEach((el) => {
         const r = el.getBoundingClientRect(), t0 = this.root.getBoundingClientRect();
         if (r.width) avoid.push([[r.left - t0.left, r.top - t0.top, r.right - t0.left, r.bottom - t0.top], 30]);
       });
     }
-    for (let s = 0; s < 4; s++) {
+    // the friend across (top centre, least room) picks a spot first
+    const placed: Record<number, [number, number]> = {};
+    for (const s of [0, 2, 1, 3]) {
       const b = this.badges[s];
       const pl = g.players[s];
       b.classList.toggle('turn', ui.turn === s);
@@ -1324,7 +1347,7 @@ export class Table3D {
       // own friend rather than wandering into the middle of the table
       const m = b.classList.contains('mini') ? [hw - 6, hh - 6] : undefined;
       // the timer chip sits above my badge: keep that clear too
-      const top = b.querySelector('.tclock') ? 34 : 0;
+      let top = b.querySelector('.tclock') && !side ? 34 : 0;
       // Seat view: a friend's badge must be nearer to them than to anyone else
       const centres = this.view === 'seat' ? [1, 2, 3].map((k) => { const c = this.castBox(k)!; return [k, (c[0] + c[2]) / 2, (c[1] + c[3]) / 2] as const; }) : [];
       const own = centres.find((c) => c[0] === s);
@@ -1335,6 +1358,14 @@ export class Table3D {
         if (own) {
           const d = Math.hypot(x - own[1], y - own[2]);
           if (centres.some((c) => c[0] !== s && Math.hypot(x - c[1], y - c[2]) < d)) cost += 1e7;
+          // and each friend's own badge stays the nearest badge to them (badges placed so far)
+          for (const c of centres) {
+            const pk = placed[c[0]];
+            if (!pk) continue;
+            const dk = Math.hypot(pk[0] - c[1], pk[1] - c[2]);
+            if (c[0] === s ? false : Math.hypot(x - c[1], y - c[2]) < dk) cost += 1e7;
+            if (c[0] !== s && Math.hypot(pk[0] - own[1], pk[1] - own[2]) < d) cost += 1e7;
+          }
         }
         if (cost >= bestCost) continue;
         for (const [a, wgt] of avoid) {
@@ -1343,8 +1374,15 @@ export class Table3D {
         }
         if (cost < bestCost) { bestCost = cost; best = [x, y]; }
       }
+      // my badge beside my hand: fully below the helper strip (phone landscape has little height to spare)
+      if (side) best[1] = Math.min(this.L.H - 4 - b.offsetHeight / 2, Math.max(best[1], this.L.stripY + 4 + b.offsetHeight / 2));
       b.style.left = `${best[0]}px`;
       b.style.top = `${best[1]}px`;
+      placed[s] = best;
+      // my badge beside my hand: the timer number sits to its left when there is room (clear of the helper strip above)
+      const tside = !!side && b.querySelector('.tclock') !== null && best[0] - b.offsetWidth / 2 >= 46;
+      b.classList.toggle('tside', tside);
+      if (side && b.querySelector('.tclock') && !tside) top = 34;
       avoid.push([[best[0] - hw, best[1] - hh - top, best[0] + hw, best[1] + hh], 60]);
     }
   }

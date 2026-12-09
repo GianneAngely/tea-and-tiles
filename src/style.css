@@ -713,6 +713,8 @@ body.reveal .helper-strip { visibility: hidden; }
   transition: background-color .5s, color .5s, box-shadow .5s;
 }
 .badge.warn .tclock { background: #ef7d4a; color: #fff; }
+/* my badge beside my hand (phone landscape): the number sits to its left, clear of the helper strip */
+.badge.tside .tclock { left: auto; right: calc(100% + 6px); bottom: auto; top: 50%; transform: translateY(-50%); }
 
 /* claim choices next to the tapped discard */
 .claimpop {
