@@ -200,7 +200,7 @@ node tools/panels.mjs http://localhost:4173 /tmp/panels   # in a second terminal
 ## Credits
 
 - Design and development: **Gianne Angely**
-- Illustrations: made for this game with Google Flow, an AI image tool. AI tools also helped write the code
+- Illustrations: made for this game with Google Flow, an AI image tool
 - Tiles, 3D table and props: drawn and modelled in code
 - Sound effects: Kenney (CC0). Music: kistol, mintodog, omfgdude with a loop edit by qubodup, and tozan (all CC0, via OpenGameArt.org)
 - Fonts: Noto Serif TC, Fraunces and Nunito (SIL Open Font License)
