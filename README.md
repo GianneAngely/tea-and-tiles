@@ -1,10 +1,10 @@
-# Tea & Tiles
+# 🀄 Tea & Tiles
 
 A **cozy four-player Hong Kong mahjong** for the browser, phone and desktop. Sit down with Ollie the otter, Suzu the sparrow and Pon the tanuki in a lantern-lit teahouse, chow, pung and kong your way to a winning hand, and see every fan explained.
 
 ![Tea & Tiles: the teahouse table with Suzu, Momo, Ollie and Pon](docs/banner.jpg)
 
-**[Play Tea & Tiles on itch.io](https://gianneangely.itch.io/tea-and-tiles)**: free, right in your browser, on desktop or phone. Android, Windows and macOS apps are on the same page.
+**[▶ Play Tea & Tiles on itch.io](https://gianneangely.itch.io/tea-and-tiles)**: free, right in your browser, on desktop or phone. Android, Windows and macOS apps are on the same page.
 
 <p align="center">
   <img src="docs/gameplay.gif" alt="Drawing from the wall, discarding, then claiming a chow and a pung" width="720">
