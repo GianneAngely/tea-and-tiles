@@ -1,9 +1,10 @@
 // Headless (muted) online-room test: host + guests in separate browser profiles, through the real PeerJS broker.
 // Create, share link + join by typed code, voice links (synthetic mic tone), one full hand with a guest drawing and discarding
 // by hand (turn timer ring), no hand leaks, a guest drops (bot takes over), host leaves.
-// usage: node tools/online.mjs <base> [guests=2]
+// usage: node tools/online.mjs <base> [guests=2] [outDir=system temp]
 import puppeteer from 'puppeteer-core';
-const [base, nArg = '2'] = process.argv.slice(2);
+import { tmpdir } from 'node:os';
+const [base, nArg = '2', out = tmpdir()] = process.argv.slice(2);
 const N = Number(nArg);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const browser = await puppeteer.launch({
@@ -90,7 +91,7 @@ try {
 } catch { check(false, 'speaking glow ' + (await host.page.evaluate(() => window.__tt.room.speaking.size))); }
 const micShown = await host.page.$$eval('.lobby .mi.on', (e) => e.length);
 check(micShown === N + 1, `mic indicators on in lobby (${micShown})`);
-await host.page.screenshot({ path: '/tmp/lobby_host.png' });
+await host.page.screenshot({ path: `${out}/lobby_host.png` });
 
 // start: empty seats become bots
 await host.page.click('.b-start');
@@ -166,7 +167,7 @@ check(same, `hand 1 finished, scores agree on all screens (${truth.join('/')})`)
 check(leaks === 0 && samples > 20, `no hand leaks (${samples} samples, ${leaks} leaks)`);
 check(hand.draws >= 3 && hand.discards >= 3, `guest drew and discarded by hand (${hand.draws} draws, ${hand.discards} discards, ${hand.passes} passes)`);
 check(hand.timer > 0, `turn timer ring + seconds shown on the guest's turn (${hand.timer} polls)`);
-await guests[0].page.screenshot({ path: '/tmp/guest_result.png' });
+await guests[0].page.screenshot({ path: `${out}/guest_result.png` });
 
 // a guest drops: their seat turns into a bot, the hand goes on
 const leaver = guests.pop();

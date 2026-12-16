@@ -24,13 +24,19 @@ dist-ssr
 *.sw?
 
 tools/fontsrc/
-report/tmp/
 *.zip
 tools/sfxsrc/
 art_src/
-report/refs-3d/ref_*.jpg
-report/refs-autotable/
-report/review/
 release/desktop/
 *.apk
 qa/
+
+# Local QA screenshots and recordings
+report/
+/screenshot.jpg
+
+# Signing keys and local settings (also ignored in android/.gitignore)
+*.jks
+*.keystore
+keystore.properties
+.env*

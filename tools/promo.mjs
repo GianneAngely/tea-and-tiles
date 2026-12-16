@@ -1,4 +1,4 @@
-// Headless: render the itch page graphics from promo.html into itch/ (2x, transparent where the page is).
+// Headless: render the itch page graphics from src/dev/promo.html into itch/ (2x, transparent where the page is).
 // usage: node tools/promo.mjs <baseUrl> <outDir> [names...]
 import puppeteer from 'puppeteer-core';
 const [base, outDir, ...names] = process.argv.slice(2);
@@ -11,7 +11,7 @@ const page = await browser.newPage();
 for (const n of list) {
   const dpr = n === 'bg' ? 1 : 2;
   await page.setViewport({ width: n === 'bg' ? 1920 : 1000, height: 1100, deviceScaleFactor: dpr });
-  await page.goto(`${base}/promo.html?a=${n}`, { waitUntil: 'networkidle0' });
+  await page.goto(`${base}/src/dev/promo.html?a=${n}`, { waitUntil: 'networkidle0' });
   await page.evaluate(() => document.fonts.ready);
   await new Promise((r) => setTimeout(r, 400));
   const el = await page.$('#app > div');

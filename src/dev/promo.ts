@@ -1,5 +1,5 @@
 // Dev-only page that lays out the itch.io page graphics (cover, banner, feature cards) with the game's own
-// fonts, tiles and art. Screenshot it headlessly: /promo.html?a=cover|banner|cards1|cards2|bg
+// fonts, tiles and art. Screenshot it headlessly: /src/dev/promo.html?a=cover|banner|cards1|cards2|bg
 import '@fontsource/fraunces/latin-600.css';
 import '@fontsource/fraunces/latin-800.css';
 import '@fontsource/nunito/latin-700.css';
