@@ -341,7 +341,7 @@ input[type=range] { width: 180px; accent-color: var(--accent); }
 .tut-body h3 { text-transform: none; letter-spacing: 0; font: 800 22px/1.2 var(--font-d); color: var(--ink-ui); margin: 0 0 8px; }
 .tut-body p { font-size: 16px; }
 .demo { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 14px; }
-.demo .mg { display: inline-flex; }
+.demo .mg { display: inline-flex; flex-wrap: wrap; }
 .demo .mt { width: 26px; height: 36px; }
 .demo .ok { font-weight: 800; color: var(--jade); margin-right: 4px; }
 .callchip { font: 800 14px/1 var(--font-d); background: var(--jade); color: #fff; padding: 6px 10px; border-radius: 10px; }
@@ -555,6 +555,7 @@ input[type=range] { width: 180px; accent-color: var(--accent); }
   .tut { grid-template-columns: 1fr; min-height: 0; gap: 8px; }
   .tut-host { display: flex; justify-content: center; }
   .tut-host .host-art { width: 96px; height: 110px; }
+  .demo .mt { width: 22px; height: 30px; }
   .srow { gap: 10px; }
   .srow .sl { font-size: 14px; }
   input[type=range] { width: 130px; }
